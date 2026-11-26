@@ -1,0 +1,203 @@
+"""Pipeline orchestrator.  python -m src.main [--dry-run] [English-only] [--skip-upload]"""
+import argparse
+import json
+import sys
+import traceback
+from pathlib import Path
+
+from . import notify
+from .ai import scripts
+from .ai.scripts import StoryRejected
+from .ai import llm
+from .audio import tts
+from .news.fetch import get_followup_candidates, get_top_stories
+from .utils import ROOT, load_state, log, media_duration, now_ist, save_state, settings, setup_logging
+from .video.render import render_video
+from .youtube import metadata, upload
+
+
+def build_language(lang, stories, d, out_dir: Path, cfg, args, state_urls):
+    lang = "en"
+    wd = out_dir / lang
+    wd.mkdir(parents=True, exist_ok=True)
+    scenes = scripts.build_scenes(lang, stories, d)
+    (wd / "script.json").write_text(json.dumps(scenes, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    audio_paths, durations = [], []
+    for i, sc in enumerate(scenes):
+        p = wd / f"a_{i:03d}.mp3"
+        durations.append(tts.synth(sc["narration"], lang, str(p)))
+        audio_paths.append(p)
+    pad = cfg["video"]["scene_pad_seconds"]
+    srt, offsets = tts.build_srt(scenes, durations, pad)
+    srt_path = wd / f"subtitles_{lang}.srt"
+    srt_path.write_text(srt, encoding="utf-8")
+    total_min = (sum(durations) + pad * len(durations)) / 60
+    log.info("[%s] narration length %.1f min", lang, total_min)
+
+    mp4 = wd / f"digest_{lang}.mp4"
+    top = stories[0]
+    thumb = render_video(scenes, audio_paths, durations, lang, scripts.date_label(lang, d), wd, srt_path, mp4,
+                         top[lang]["headline"], top[lang]["severity"])
+    for a in audio_paths:
+        a.unlink(missing_ok=True)
+
+    # ---- quality gate ----
+    q = cfg["quality"]
+    problems = []
+    if not mp4.exists() or mp4.stat().st_size < 5_000_000:
+        problems.append("MP4 missing or suspiciously small")
+    else:
+        vid_min = media_duration(mp4) / 60
+        if not q["min_minutes"] <= vid_min <= q["max_minutes"]:
+            problems.append(f"duration {vid_min:.1f} min outside {q['min_minutes']}-{q['max_minutes']} min")
+    # first scene of each story = offsets of scenes whose story_idx changes
+    story_offsets, seen = [], set()
+    for sc, off in zip(scenes, offsets):
+        if sc["story_idx"] is not None and sc["story_idx"] not in seen:
+            seen.add(sc["story_idx"])
+            story_offsets.append(off)
+
+    title = metadata.build_title(cfg, lang, d, top[lang]["headline"])
+    desc = metadata.build_description(lang, stories, story_offsets, d)
+    tags = metadata.build_tags(cfg, stories)
+    (wd / "metadata.json").write_text(json.dumps({"title": title, "description": desc, "tags": tags, "problems": problems},
+                                                 ensure_ascii=False, indent=1), encoding="utf-8")
+    if args.dry_run or args.skip_upload:
+        log.info("[%s] dry run: skipping upload. Problems: %s", lang, problems or "none")
+        return None, problems
+
+    publish_at = None if problems else upload.next_publish_time(cfg["publish_time_ist"].strip())
+    vid = upload.upload(str(mp4), str(thumb), str(srt_path), title, desc, tags,
+                        cfg["youtube"]["language_codes"][lang], cfg["youtube"]["category_id"], publish_at)
+    return (vid, publish_at), problems
+
+
+def _log_tail(out_dir: Path, n: int = 80) -> str:
+    try:
+        return "\n".join((out_dir / "run.log").read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
+    except OSError:
+        return "(no run.log)"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true", help="build everything, upload nothing")
+    ap.add_argument("--skip-upload", action="store_true")
+    args = ap.parse_args()
+
+    cfg = settings()
+    d = now_ist().date()
+    out_dir = ROOT / "out" / d.isoformat()
+    setup_logging(out_dir / "run.log")
+    langs = ["en"]
+    state = load_state()
+
+    try:
+        # First look for developments to stories published during the previous 30 days.
+        followup_candidates = get_followup_candidates(cfg, state)
+        followups, followup_urls = [], set()
+        validation_issues = []
+        for candidate in followup_candidates:
+            followup_urls.add(candidate["canonical_url"])
+            try:
+                verdict = scripts.validate_followup(candidate)
+                if not verdict.get("material_update"):
+                    log.info("FOLLOW-UP REJECTED (%s): %s", verdict.get("reason", "not material"), candidate["title"][:80])
+                    continue
+                item = {
+                    "id": candidate["story_id"], "title": candidate["title"], "url": candidate["url"],
+                    "source": candidate["source"], "published_label": candidate["published_label"],
+                    "sources": [{"name": candidate["source"], "url": candidate["url"],
+                                 "published_label": candidate["published_label"]}],
+                    "cves": candidate["cves"], "cvss": None, "epss": None, "kev": False,
+                    "score": 0, "text": candidate["text"], "all_urls": candidate["all_urls"],
+                    "is_followup": True, "previous_story_id": candidate["story_id"],
+                    "previous_title": candidate["previous_title"],
+                    "update_summary": verdict.get("update_summary", "Verified development"),
+                }
+                item["en"] = scripts.build_story_en(item)
+                followups.append(item)
+                log.info("FOLLOW-UP ACCEPTED: %s -> %s", candidate["previous_title"][:55], candidate["title"][:70])
+            except StoryRejected as ex:
+                issue = f"Follow-up validation rejected '{candidate['title'][:80]}': {ex}"
+                validation_issues.append(issue)
+                log.warning("%s", issue)
+
+        # Give priority to follow-ups, but preserve slots for genuinely new stories.
+        followups = followups[:cfg["news"]["max_stories"]]
+        candidates = get_top_stories(cfg, state, exclude_urls=followup_urls)
+        stories = list(followups)
+        for s in candidates:
+            if len(stories) >= cfg["news"]["max_stories"]:
+                break
+            try:
+                s["en"] = scripts.build_story_en(s)
+                stories.append(s)
+                log.info("ACCEPTED: %s", s["title"][:80])
+            except StoryRejected as ex:
+                issue = f"New-story validation rejected '{s['title'][:80]}': {ex}"
+                validation_issues.append(issue)
+                log.warning("%s", issue)
+        if len(stories) < cfg["news"]["min_stories"]:
+            message = (f"VALIDATION ALERT: Cyber Digest {d}: only {len(stories)} verified stories "
+                       f"(minimum {cfg['news']['min_stories']}). No video produced.")
+            log.error(message)
+            notify.send_email("WARNING: Cyber Digest validation failed",
+                              message + "\n\n" + "\n".join(validation_issues) + "\n\n--- last log lines ---\n" + _log_tail(out_dir),
+                              attachments=[out_dir / "run.log"])
+            return 1
+        (out_dir / "stories.json").write_text(json.dumps(stories, ensure_ascii=False, indent=1, default=str),
+                                              encoding="utf-8")
+        report = []
+        for lang in langs:
+            result, problems = build_language(lang, stories, d, out_dir, cfg, args, state["urls"])
+            if result:
+                vid, when = result
+                report.append(f"{lang.upper()}: https://youtu.be/{vid} " +
+                              (f"scheduled {when.astimezone().isoformat()}" if when else "PRIVATE (needs review)"))
+            if problems:
+                report.append(f"{lang.upper()} quality issues: {'; '.join(problems)}")
+        if not (args.dry_run or args.skip_upload):
+            for s in stories:
+                state["urls"] += s["all_urls"]
+                state["cves"] += s["cves"]
+                if s.get("is_followup"):
+                    tracked = state.get("stories", {}).get(s["previous_story_id"], {})
+                    tracked.setdefault("verified_updates", []).append({
+                        "date": d.isoformat(), "title": s["title"], "summary": s.get("update_summary", ""),
+                        "source": s["url"], "verified": True,
+                    })
+                    tracked["last_checked"] = d.isoformat()
+                    tracked["last_updated"] = d.isoformat()
+                    state.setdefault("stories", {})[s["previous_story_id"]] = tracked
+                else:
+                    state.setdefault("stories", {})[s["id"]] = {
+                        "title": s["title"], "summary": s["text"][:1200], "urls": s["all_urls"],
+                        "cves": s["cves"], "first_published": now_ist().isoformat(),
+                        "last_checked": d.isoformat(), "last_updated": None, "verified_updates": [],
+                    }
+            save_state(state)
+        report_text = (("DRY RUN complete" if args.dry_run else "Cyber Digest daily report") + f" {d}\n"
+                       + f"Stories included: {len(stories)}\n"
+                       + f"Verified follow-up updates: {len(followups)}\n"
+                       + f"Validation rejections: {len(validation_issues)}\n"
+                       + f"LLM calls - Gemini: {llm.USAGE['gemini']}, Groq: {llm.USAGE['groq']}"
+                       + (" (Gemini was unavailable; Groq compiled part of this digest)\n" if llm.USAGE["groq"] else "\n")
+                       + "\n".join(report))
+        notify.send(report_text, subject=f"Cyber Digest daily report - {d}")
+        if validation_issues:
+            notify.send_email("WARNING: Cyber Digest content validation issues",
+                              f"{d} - Some candidate stories were rejected by validation.\n\n"
+                              + "\n".join(validation_issues))
+        return 0
+    except Exception as ex:
+        log.error("Pipeline failed: %s", traceback.format_exc())
+        notify.send_email(f"ALERT: Cyber Digest pipeline failed - {str(ex)[:80]}",
+                          f"Cyber Digest FAILED {d}: {ex}\n\n{traceback.format_exc()}\n--- last log lines ---\n{_log_tail(out_dir)}",
+                          attachments=[out_dir / "run.log"])
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,24 @@
+out/
+__pycache__/
+*.pyc
+client_secret*.json
+.env
+# OAuth credentials and local tokens
+credentials.json
+token.json
+*.token
+.secrets/
+client_secret.json
+
+.env
+.env.*
+!.env.example
+token.json
+credentials.json
+*refresh_token*
+*.pem
+*.key
+__pycache__/
+*.pyc
+.venv/
+venv/

@@ -1,0 +1,48 @@
+timezone: Asia/Kolkata
+publish_time_ist: "06:00"
+languages: [en]          # English-only output
+
+news:
+  window_hours: 24
+  window_hours_monday: 36
+  candidates: 14        # stories fetched in full + enriched before final ranking
+  max_stories: 7
+  min_stories: 5
+  max_article_chars: 6000
+  followup_days: 30
+  followup_window_hours: 36   # catches feed entries updated since the previous daily run
+
+llm:
+  model: gemini-2.5-flash          # check current free-tier model names in Google AI Studio
+  fallback_models: [gemini-2.5-flash-lite, gemini-2.0-flash]   # tried in order when the main model is overloaded (503/429)
+  attempts_per_model: 4
+  groq_model: llama-3.3-70b-versatile   # Groq takes over when ALL Gemini models fail (needs GROQ_API_KEY)
+  groq_models: [llama-3.3-70b-versatile, llama-3.1-8b-instant]   # tried in order; check console.groq.com/docs/models
+  min_interval_seconds: 5          # free-tier rate-limit friendly
+
+voices:
+  en:
+    edge: en-IN-NeerjaNeural
+    rate: "+0%"
+    google: {lang: en-IN, name: en-IN-Wavenet-A}
+
+video:
+  width: 1920
+  height: 1080
+  fps: 30
+  anim_fps: 15
+  anim_seconds: 2.5
+  scene_pad_seconds: 0.5
+  music_file: assets/music.mp3     # optional royalty-free track; skipped if missing
+  music_volume: 0.08
+
+quality:
+  min_minutes: 14
+  max_minutes: 21
+
+youtube:
+  category_id: "28"                # Science & Technology
+  base_tags: [cybersecurity, infosec, "cyber news", "daily cybersecurity", vulnerability, ransomware, "threat intelligence"]
+  titles:
+    en: "Daily Cybersecurity Digest | {date} | {headline}"
+  language_codes: {en: en}

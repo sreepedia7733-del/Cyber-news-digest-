@@ -1,0 +1,11 @@
+feedparser==6.0.11
+requests>=2.32
+trafilatura>=1.12
+rapidfuzz>=3.9
+PyYAML>=6.0
+edge-tts>=6.1.12
+playwright==1.47.0
+google-api-python-client>=2.140
+google-auth>=2.34
+google-auth-oauthlib>=1.2
+google-cloud-storage>=2.18
