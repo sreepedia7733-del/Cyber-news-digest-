@@ -2,7 +2,7 @@ name: Daily Cybersecurity Digest
 
 on:
   schedule:
-    - cron: "0 20 * * *"      # 20:00 UTC = 01:30 IST; video is scheduled for 06:00 IST the same IST day
+    - cron: "30 00 * * *"      # 30:00 UTC = 06:30am  IST; video is scheduled for 06:00 IST the same IST day
   workflow_dispatch:
     inputs:
       dry_run:
