@@ -1,4 +1,4 @@
-timezone: Asia/Kolkata
+gemini-2.5-flashtimezone: Asia/Kolkata
 publish_time_ist: "06:00"
 languages: [en]          # English-only output
 
@@ -13,9 +13,9 @@ news:
   followup_window_hours: 36   # catches feed entries updated since the previous daily run
 
 llm:
-  model: gemini-2.5-flash          # check current free-tier model names in Google AI Studio
-  fallback_models: [gemini-2.5-flash-lite, gemini-2.0-flash]   # tried in order when the main model is overloaded (503/429)
-  attempts_per_model: 4
+  model: gemini-3.8-flash          # check current free-tier model names in Google AI Studio
+  fallback_models: [gemini-3.6-flash]   # tried in order when the main model is overloaded (503/429)
+  attempts_per_model: 5
   groq_model: llama-3.3-70b-versatile   # Groq takes over when ALL Gemini models fail (needs GROQ_API_KEY)
   groq_models: [llama-3.3-70b-versatile, llama-3.1-8b-instant]   # tried in order; check console.groq.com/docs/models
   min_interval_seconds: 5          # free-tier rate-limit friendly
