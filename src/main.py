@@ -123,6 +123,15 @@ def main() -> int:
                 issue = f"Follow-up validation rejected '{candidate['title'][:80]}': {ex}"
                 validation_issues.append(issue)
                 log.warning("%s", issue)
+            except llm.LLMUnavailable as ex:
+                issue = f"LLM unavailable during follow-ups, skipping the rest: {str(ex)[:300]}"
+                validation_issues.append(issue)
+                log.error("%s", issue)
+                break
+            except Exception as ex:
+                issue = f"Follow-up failed '{candidate['title'][:80]}': {type(ex).__name__}: {str(ex)[:200]}"
+                validation_issues.append(issue)
+                log.exception("%s", issue)
 
         # Give priority to follow-ups, but preserve slots for genuinely new stories.
         followups = followups[:cfg["news"]["max_stories"]]
@@ -139,6 +148,17 @@ def main() -> int:
                 issue = f"New-story validation rejected '{s['title'][:80]}': {ex}"
                 validation_issues.append(issue)
                 log.warning("%s", issue)
+            except llm.LLMUnavailable as ex:
+                # Every provider is down/cooling: further stories would fail the same way. Stop and
+                # keep what was already accepted instead of crashing the whole run.
+                issue = f"LLM unavailable, stopped after {len(stories)} stories: {str(ex)[:300]}"
+                validation_issues.append(issue)
+                log.error("%s", issue)
+                break
+            except Exception as ex:   # one bad story must not sink the run
+                issue = f"Story failed '{s['title'][:80]}': {type(ex).__name__}: {str(ex)[:200]}"
+                validation_issues.append(issue)
+                log.exception("%s", issue)
         if len(stories) < cfg["news"]["min_stories"]:
             message = (f"VALIDATION ALERT: Cyber Digest {d}: only {len(stories)} verified stories "
                        f"(minimum {cfg['news']['min_stories']}). No video produced.")

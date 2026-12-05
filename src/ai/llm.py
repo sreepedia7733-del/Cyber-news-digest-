@@ -1,4 +1,15 @@
-"""Gemini (free tier) with optional Groq fallback. JSON helper included."""
+"""Gemini (free tier) with Groq fallback. JSON helper included.
+
+Design notes
+- 429s are classified: a daily-quota 429 parks that model for the rest of the run, a per-minute
+  429 honours the server's retryDelay / Retry-After, and nothing ever sleeps past a per-call budget.
+- Cooldowns are per (provider, model) and are NOT reset when another provider fails, so once
+  everything is down later calls fail instantly with LLMUnavailable instead of re-burning minutes.
+- Groq model names are checked once against GET /models so a bad name is reported with the list of
+  names the key can actually use.
+- LLMUnavailable subclasses RuntimeError, so existing `except RuntimeError` code keeps working,
+  but callers can catch it specifically and stop the run early.
+"""
 import json
 import re
 import time
@@ -7,9 +18,30 @@ import requests
 
 from ..utils import env, log, settings
 
+
+class LLMUnavailable(RuntimeError):
+    """Every provider/model is exhausted or cooling down; retrying right now is pointless."""
+
+
+class _Retryable(RuntimeError):
+    def __init__(self, msg: str, wait: float = 0.0, daily: bool = False):
+        super().__init__(msg)
+        self.wait = wait
+        self.daily = daily
+
+
+class _Fatal(RuntimeError):
+    """Auth / unknown model / forbidden: will not fix itself during this run."""
+
+
+USAGE = {"gemini": 0, "groq": 0}                 # calls served per provider (reported in the daily email)
+_cooldown: dict[tuple[str, str], float] = {}     # (provider, model) -> unix time it may be tried again
+_groq_ok_models: list[str] | None = None
 _last_call = 0.0
+LONG_COOLDOWN = 6 * 3600                         # "for the rest of this run"
 
 
+# ---------------------------------------------------------------- helpers
 def _throttle(interval: float) -> None:
     global _last_call
     wait = interval - (time.time() - _last_call)
@@ -18,7 +50,38 @@ def _throttle(interval: float) -> None:
     _last_call = time.time()
 
 
-def _gemini(prompt: str, system: str | None, json_mode: bool, temperature: float, model: str) -> str:
+def _cooling(provider: str, model: str) -> bool:
+    return _cooldown.get((provider, model), 0.0) > time.time()
+
+
+def _retry_after(r: requests.Response) -> float:
+    try:
+        return float(r.headers.get("retry-after", 0))
+    except ValueError:
+        return 0.0
+
+
+def _gemini_429(r: requests.Response) -> tuple[float, bool]:
+    """Return (seconds to wait, is_daily_quota) from a Gemini 429 body."""
+    wait, daily = _retry_after(r), False
+    try:
+        for d in r.json().get("error", {}).get("details", []):
+            t = d.get("@type", "")
+            if t.endswith("RetryInfo"):
+                m = re.match(r"([\d.]+)s", str(d.get("retryDelay", "")))
+                if m:
+                    wait = max(wait, float(m.group(1)))
+            if t.endswith("QuotaFailure"):
+                for v in d.get("violations", []):
+                    if "PerDay" in f"{v.get('quotaId', '')}{v.get('quotaMetric', '')}":
+                        daily = True
+    except (ValueError, AttributeError):
+        pass
+    return wait, daily
+
+
+# ---------------------------------------------------------------- raw calls
+def _gemini(prompt, system, json_mode, temperature, model) -> str:
     body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": temperature},
@@ -32,14 +95,21 @@ def _gemini(prompt: str, system: str | None, json_mode: bool, temperature: float
         headers={"x-goog-api-key": env("GEMINI_API_KEY"), "Content-Type": "application/json"},
         json=body, timeout=180,
     )
-    if r.status_code in (429, 500, 502, 503, 504):
-        raise _Retryable(f"retryable {r.status_code}")
+    if r.status_code == 429:
+        wait, daily = _gemini_429(r)
+        raise _Retryable(f"retryable 429{' (daily quota)' if daily else ''}", wait, daily)
+    if r.status_code in (500, 502, 503, 504):
+        raise _Retryable(f"retryable {r.status_code}", _retry_after(r))
+    if r.status_code in (401, 403, 404):
+        raise _Fatal(f"Gemini HTTP {r.status_code}: {r.text[:300]}")
     r.raise_for_status()
-    parts = r.json()["candidates"][0]["content"]["parts"]
-    return "".join(p.get("text", "") for p in parts)
+    cands = r.json().get("candidates") or []
+    if not cands or "content" not in cands[0]:
+        raise RuntimeError(f"Gemini returned no content (blocked?): {r.text[:300]}")
+    return "".join(p.get("text", "") for p in cands[0]["content"].get("parts", []))
 
 
-def _groq(prompt: str, system: str | None, json_mode: bool, temperature: float, model: str) -> str:
+def _groq(prompt, system, json_mode, temperature, model) -> str:
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
     body = {"model": model, "messages": msgs, "temperature": temperature}
     if json_mode:
@@ -47,95 +117,119 @@ def _groq(prompt: str, system: str | None, json_mode: bool, temperature: float, 
     r = requests.post("https://api.groq.com/openai/v1/chat/completions",
                       headers={"Authorization": f"Bearer {env('GROQ_API_KEY')}"}, json=body, timeout=180)
     if r.status_code in (429, 500, 502, 503, 504):
-        try:
-            wait = float(r.headers.get("retry-after", 0))
-        except ValueError:
-            wait = 0
-        raise _Retryable(f"Groq retryable {r.status_code}: {r.text[:200]}", wait)
+        raise _Retryable(f"Groq retryable {r.status_code}: {r.text[:200]}", _retry_after(r))
+    if r.status_code in (401, 403, 404):
+        raise _Fatal(f"Groq HTTP {r.status_code}: {r.text[:300]}")
     if not r.ok:
-        raise RuntimeError(f"Groq HTTP {r.status_code}: {r.text[:400]}")   # real reason shows in the log
+        raise RuntimeError(f"Groq HTTP {r.status_code}: {r.text[:400]}")
     return r.json()["choices"][0]["message"]["content"]
 
 
-class _Retryable(RuntimeError):
-    def __init__(self, msg: str, wait: float = 0):
-        super().__init__(msg)
-        self.wait = wait
-
-
-USAGE = {"gemini": 0, "groq": 0}       # calls served per provider this run (reported in the daily email)
-_gemini_down_until = 0.0               # circuit breaker: skip Gemini for a while after it fully failed
-
-
-def _try_gemini(cfg, prompt, system, json_mode, temperature):
-    models = [cfg["model"]] + list(cfg.get("fallback_models") or [])
-    attempts = int(cfg.get("attempts_per_model", 4))
-    backoff = [15, 45, 90, 150]
-    last = None
-    for model in models:
-        for attempt in range(attempts):
-            _throttle(cfg["min_interval_seconds"])
-            try:
-                out = _gemini(prompt, system, json_mode, temperature, model)
-                USAGE["gemini"] += 1
-                return out
-            except _Retryable as ex:
-                last = ex
-                log.warning("Gemini %s attempt %d/%d failed: %s", model, attempt + 1, attempts, ex)
-                if attempt < attempts - 1:
-                    time.sleep(backoff[min(attempt, len(backoff) - 1)])
-            except Exception as ex:      # bad model name, auth, malformed response: retrying will not help
-                last = ex
-                log.warning("Gemini %s failed (not retryable): %s", model, ex)
-                break
-    raise RuntimeError(f"all Gemini models failed: {last}")
-
-
-def _try_groq(cfg, prompt, system, json_mode, temperature):
-    models = cfg.get("groq_models") or [cfg["groq_model"]]
-    last = None
-    for model in models:
-        for attempt in range(3):
-            try:
-                out = _groq(prompt, system, json_mode, temperature, model)
-                USAGE["groq"] += 1
-                return out
-            except _Retryable as ex:
-                last = ex
-                wait = min(max(ex.wait, 10 * (attempt + 1)), 90)   # honour Groq's Retry-After (capped)
-                log.warning("Groq %s attempt %d/3 failed: %s (waiting %.0fs)", model, attempt + 1, ex, wait)
-                time.sleep(wait)
-            except Exception as ex:
-                last = ex
-                log.warning("Groq %s failed (not retryable): %s", model, ex)
-                break
-    raise RuntimeError(f"all Groq models failed: {last}")
-
-
-def generate(prompt: str, system: str | None = None, json_mode: bool = False, temperature: float = 0.4) -> str:
-    """Gemini first (with model fallbacks). If Gemini is down, Groq compiles the answer instead.
-    After Gemini fails completely, it is skipped for 10 minutes so the rest of the run is not slowed down."""
-    global _gemini_down_until
-    cfg = settings()["llm"]
-    have_groq = bool(env("GROQ_API_KEY", required=False))
-    gemini_err = None
-    if time.time() >= _gemini_down_until:
-        try:
-            return _try_gemini(cfg, prompt, system, json_mode, temperature)
-        except RuntimeError as ex:
-            gemini_err = ex
-            if have_groq:
-                _gemini_down_until = time.time() + 600
-                log.warning("Gemini unavailable (%s) -> switching to Groq for the next 10 minutes", ex)
-    else:
-        log.info("Gemini marked down; using Groq")
-    if not have_groq:
-        raise RuntimeError(f"LLM failed (no GROQ_API_KEY set): {gemini_err}")
+def _groq_models(cfg) -> list[str]:
+    """Configured Groq models that this key can actually use (checked once per run)."""
+    global _groq_ok_models
+    if _groq_ok_models is not None:
+        return _groq_ok_models
+    wanted = list(cfg.get("groq_models") or [cfg["groq_model"]])
     try:
-        return _try_groq(cfg, prompt, system, json_mode, temperature)
-    except RuntimeError as groq_err:
-        _gemini_down_until = 0.0     # let Gemini be tried again on the next call
-        raise RuntimeError(f"LLM failed. Gemini: {gemini_err}; Groq: {groq_err}")
+        r = requests.get("https://api.groq.com/openai/v1/models",
+                         headers={"Authorization": f"Bearer {env('GROQ_API_KEY')}"}, timeout=30)
+        r.raise_for_status()
+        available = sorted(m["id"] for m in r.json().get("data", []))
+        _groq_ok_models = [m for m in wanted if m in available]
+        missing = [m for m in wanted if m not in available]
+        if missing:
+            log.warning("Groq models not available to this key: %s. Models this key CAN use: %s",
+                        missing, available)
+    except Exception as ex:
+        log.warning("Could not list Groq models (%s); trying the configured names as-is", ex)
+        _groq_ok_models = wanted
+    return _groq_ok_models
+
+
+# ---------------------------------------------------------------- retry wrapper
+def _run(provider: str, model: str, fn, attempts: int, budget: float) -> str:
+    """Call fn() with bounded, server-guided retries. Raises RuntimeError and parks the model on failure."""
+    spent, last = 0.0, None
+    for attempt in range(attempts):
+        _throttle(settings()["llm"]["min_interval_seconds"])
+        try:
+            out = fn()
+            USAGE[provider] += 1
+            return out
+        except _Retryable as ex:
+            last = ex
+            if ex.daily:
+                _cooldown[(provider, model)] = time.time() + LONG_COOLDOWN
+                log.warning("%s %s daily quota exhausted -> skipping it for this run", provider, model)
+                break
+            wait = ex.wait or min(15 * 2 ** attempt, 60)
+            if attempt == attempts - 1 or spent + wait > budget:
+                _cooldown[(provider, model)] = time.time() + max(wait, 60)
+                log.warning("%s %s attempt %d/%d failed: %s -> cooling down %.0fs",
+                            provider, model, attempt + 1, attempts, ex, max(wait, 60))
+                break
+            log.warning("%s %s attempt %d/%d failed: %s (waiting %.0fs)",
+                        provider, model, attempt + 1, attempts, ex, wait)
+            time.sleep(wait)
+            spent += wait
+        except _Fatal as ex:
+            last = ex
+            _cooldown[(provider, model)] = time.time() + LONG_COOLDOWN
+            log.warning("%s %s unusable for this run: %s", provider, model, ex)
+            break
+        except Exception as ex:          # malformed/blocked response: try the next model, don't park this one
+            last = ex
+            log.warning("%s %s failed (not retryable): %s", provider, model, ex)
+            break
+    raise RuntimeError(f"{provider} {model}: {last}")
+
+
+def _try_provider(provider: str, cfg, prompt, system, json_mode, temperature) -> str:
+    attempts = int(cfg.get("attempts_per_model", 3))
+    budget = float(cfg.get("max_wait_per_call_seconds", 90))
+    if provider == "gemini":
+        models = [cfg["model"]] + list(cfg.get("fallback_models") or [])
+        call = _gemini
+    else:
+        models = _groq_models(cfg)
+        call = _groq
+    errors = []
+    for model in models:
+        if _cooling(provider, model):
+            errors.append(f"{provider} {model}: cooling down")
+            continue
+        try:
+            return _run(provider, model, lambda m=model: call(prompt, system, json_mode, temperature, m),
+                        attempts, budget)
+        except RuntimeError as ex:
+            errors.append(str(ex))
+    raise RuntimeError("; ".join(errors) or f"{provider}: no usable models")
+
+
+# ---------------------------------------------------------------- public API
+def generate(prompt: str, system: str | None = None, json_mode: bool = False, temperature: float = 0.4) -> str:
+    """Gemini first, then Groq. Raises LLMUnavailable when nothing can serve the call."""
+    cfg = settings()["llm"]
+    providers = ["gemini"] + (["groq"] if env("GROQ_API_KEY", required=False) else [])
+    max_idle = float(cfg.get("max_wait_per_call_seconds", 90))
+    errors: list[str] = []
+    for round_ in range(2):
+        errors = []
+        for p in providers:
+            try:
+                return _try_provider(p, cfg, prompt, system, json_mode, temperature)
+            except RuntimeError as ex:
+                errors.append(str(ex))
+        # Everything failed. If something comes back soon (per-minute limit), wait once, otherwise give up.
+        upcoming = [t - time.time() for t in _cooldown.values() if t > time.time()]
+        soonest = min(upcoming) if upcoming else None
+        if round_ == 0 and soonest is not None and soonest <= max_idle:
+            log.warning("All providers cooling down; waiting %.0fs for the earliest to recover", soonest)
+            time.sleep(soonest + 1)
+            continue
+        break
+    raise LLMUnavailable("LLM unavailable. " + " | ".join(errors))
 
 
 def generate_json(prompt: str, system: str | None = None, temperature: float = 0.3) -> dict:

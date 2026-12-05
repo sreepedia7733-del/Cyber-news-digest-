@@ -1,0 +1,24 @@
+# Merge these keys under the existing `llm:` section in config/settings.yaml.
+llm:
+  model: gemini-3.6-flash
+  provider_order: [gemini, openai, openrouter, groq]
+  attempts_per_provider: 2
+  min_interval_seconds: 5
+
+  # Safety: OpenAI API is separately billed. Keep false unless you approve API spend.
+  openai_enabled: false
+  openai_model: "REPLACE_WITH_A_MODEL_AVAILABLE_TO_YOUR_API_ACCOUNT"
+
+  # Select a currently available free model from OpenRouter; free model IDs can change.
+  openrouter_model: "REPLACE_WITH_CURRENT_OPENROUTER_FREE_MODEL"
+
+  # Set a model currently enabled for your Groq account. Do not reuse a retired model ID.
+  groq_model: "REPLACE_WITH_CURRENT_GROQ_MODEL"
+
+  # Optional: only enter verified provider pricing (USD per 1 million tokens).
+  # If omitted, cost is reported as unknown rather than guessed.
+  pricing_usd_per_1m:
+    # gemini: {input: 0.0, output: 0.0}
+    # openai: {input: 0.0, output: 0.0}
+    # openrouter: {input: 0.0, output: 0.0}
+    # groq: {input: 0.0, output: 0.0}
