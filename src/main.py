@@ -8,7 +8,7 @@ Design notes
 - LLMUnavailable subclasses RuntimeError, so existing `except RuntimeError` code keeps working,
   but callers can catch it specifically and stop the run early.
 """
-import json
+import json 
 import re
 import time
 
