@@ -1,4 +1,4 @@
-gemini-2.5-flashtimezone: Asia/Kolkata
+timezone: Asia/Kolkata
 publish_time_ist: "06:00"
 languages: [en]          # English-only output
 
@@ -11,14 +11,28 @@ news:
   max_article_chars: 6000
   followup_days: 30
   followup_window_hours: 36   # catches feed entries updated since the previous daily run
+  gatherer: chatgpt           # chatgpt = OpenAI web search finds the stories (RSS tops up); rss = feeds only
+  gpt_search_models: [gpt-6.2-astra]   # a web-search capable model your OpenAI key can use
+  gpt_candidates: 14          # stories ChatGPT is asked for
+  max_age_days: 3
+  review_max: 16              # stories Gemini reviews per run
 
 llm:
   model: gemini-3.6-flash          # check current free-tier model names in Google AI Studio
-  fallback_models:   # tried in order when the main model is overloaded (503/429)
-  attempts_per_model: 5
-  groq_model: llama-3.3-70b-versatile   # Groq takes over when ALL Gemini models fail (needs GROQ_API_KEY)
-  groq_models: [llama-3.3-70b-versatile, llama-3.1-8b-instant]   # tried in order; check console.groq.com/docs/models
+  fallback_models: [gemini-3.8-flash]   # tried in order when the main model is overloaded (503/429)
+  attempts_per_model: 3
+  request_timeout_seconds: 60
+  max_wait_per_call_seconds: 90
   min_interval_seconds: 5          # free-tier rate-limit friendly
+  # openai_models: [your-model]    # optional; if empty/unavailable the code lists the key's models and picks one
+  # openrouter_models: [vendor/model]   # default openrouter/auto; pin a model for a more independent fact-check
+  # roles (defaults shown): who does which job, in fallback order
+  #   write  = summarise reviewed stories into scripts    review = verify/dedupe gathered stories
+  #   check  = fact-check each script against its article
+  # roles:
+  #   write:  [gemini, openai, openrouter, perplexity]
+  #   review: [gemini, openrouter, openai, perplexity]
+  #   check:  [openai, openrouter, gemini, perplexity]
 
 voices:
   en:

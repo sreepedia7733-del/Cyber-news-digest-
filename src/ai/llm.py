@@ -1,12 +1,10 @@
-"""Gemini (free tier) with Groq fallback. JSON helper included.
+"""OpenAI / Gemini / Perplexity with role-based routing. JSON helper included.
 
 Design notes
 - 429s are classified: a daily-quota 429 parks that model for the rest of the run, a per-minute
   429 honours the server's retryDelay / Retry-After, and nothing ever sleeps past a per-call budget.
 - Cooldowns are per (provider, model) and are NOT reset when another provider fails, so once
   everything is down later calls fail instantly with LLMUnavailable instead of re-burning minutes.
-- Groq model names are checked once against GET /models so a bad name is reported with the list of
-  names the key can actually use.
 - LLMUnavailable subclasses RuntimeError, so existing `except RuntimeError` code keeps working,
   but callers can catch it specifically and stop the run early.
 """
@@ -17,6 +15,20 @@ import time
 import requests
 
 from ..utils import env, log, settings
+
+try:
+    from . import usage_tracker
+except Exception:      # tracking is optional
+    usage_tracker = None
+
+
+def _track(provider, model, status, error=None):
+    if usage_tracker is None:
+        return
+    try:
+        usage_tracker.record(provider, model, status, error=str(error) if error else None)
+    except Exception:
+        pass
 
 
 class LLMUnavailable(RuntimeError):
@@ -34,9 +46,8 @@ class _Fatal(RuntimeError):
     """Auth / unknown model / forbidden: will not fix itself during this run."""
 
 
-USAGE = {"gemini": 0, "groq": 0, "perplexity": 0, "openai": 0}   # calls served per provider (daily email)
+USAGE = {"gemini": 0, "perplexity": 0, "openai": 0, "openrouter": 0}   # calls served per provider (daily email)
 _cooldown: dict[tuple[str, str], float] = {}     # (provider, model) -> unix time it may be tried again
-_groq_ok_models: list[str] | None = None
 _last_call = 0.0
 LONG_COOLDOWN = 6 * 3600                         # "for the rest of this run"
 
@@ -114,20 +125,27 @@ def _gemini(prompt, system, json_mode, temperature, model) -> str:
     return "".join(p.get("text", "") for p in cands[0]["content"].get("parts", []))
 
 
-def _groq(prompt, system, json_mode, temperature, model) -> str:
-    msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
-    body = {"model": model, "messages": msgs, "temperature": temperature}
+def _openrouter(prompt, system, json_mode, temperature, model) -> str:
+    """OpenRouter (OpenAI-compatible gateway to many models). response_format is not sent because many routed
+    models reject it; JSON is requested in the prompt and generate_json strips fences / retries."""
+    cfg = settings()["llm"]
     if json_mode:
-        body["response_format"] = {"type": "json_object"}
-    r = requests.post("https://api.groq.com/openai/v1/chat/completions",
-                      headers={"Authorization": f"Bearer {env('GROQ_API_KEY')}"}, json=body, timeout=_timeout())
+        prompt += "\n\nRespond with ONLY one valid JSON object. No prose, no markdown fences."
+    msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+    r = requests.post(cfg.get("openrouter_url", "https://openrouter.ai/api/v1/chat/completions"),
+                      headers={"Authorization": f"Bearer {env('OPENROUTER_API_KEY')}",
+                               "X-Title": "Cyber News Digest"},
+                      json={"model": model, "messages": msgs, "temperature": temperature}, timeout=_timeout())
     if r.status_code in (429, 500, 502, 503, 504):
-        raise _Retryable(f"Groq retryable {r.status_code}: {r.text[:200]}", _retry_after(r))
-    if r.status_code in (401, 403, 404):
-        raise _Fatal(f"Groq HTTP {r.status_code}: {r.text[:300]}")
+        raise _Retryable(f"OpenRouter retryable {r.status_code}: {r.text[:200]}", _retry_after(r))
+    if r.status_code in (400, 401, 402, 403, 404):    # 402 = out of credits
+        raise _Fatal(f"OpenRouter HTTP {r.status_code}: {r.text[:300]}")
     if not r.ok:
-        raise RuntimeError(f"Groq HTTP {r.status_code}: {r.text[:400]}")
-    return r.json()["choices"][0]["message"]["content"]
+        raise RuntimeError(f"OpenRouter HTTP {r.status_code}: {r.text[:400]}")
+    data = r.json()
+    if data.get("error"):                              # OpenRouter can return 200 with an error body
+        raise RuntimeError(f"OpenRouter error: {str(data['error'])[:300]}")
+    return data["choices"][0]["message"]["content"] or ""
 
 
 def _perplexity(prompt, system, json_mode, temperature, model) -> str:
@@ -202,35 +220,6 @@ def _openai_models(cfg) -> list[str]:
     return _openai_ok_models
 
 
-def _groq_models(cfg) -> list[str]:
-    """Configured Groq models that this key can actually use (checked once per run)."""
-    global _groq_ok_models
-    if _groq_ok_models is not None:
-        return _groq_ok_models
-    wanted = list(cfg.get("groq_models") or [cfg["groq_model"]])
-    try:
-        r = requests.get("https://api.groq.com/openai/v1/models",
-                         headers={"Authorization": f"Bearer {env('GROQ_API_KEY')}"}, timeout=30)
-        r.raise_for_status()
-        available = sorted(m["id"] for m in r.json().get("data", []))
-        _groq_ok_models = [m for m in wanted if m in available]
-        missing = [m for m in wanted if m not in available]
-        if missing:
-            log.warning("Groq models not available to this key: %s. Models this key CAN use: %s",
-                        missing, available)
-        if not _groq_ok_models:
-            # Self-heal: pick text-chat models from what the key can use (skip speech, guard and TTS models).
-            skip = re.compile(r"whisper|orpheus|guard|safeguard|allam|tts|embed", re.I)
-            chat = [m for m in available if not skip.search(m)]
-            chat.sort(key=lambda m: (0 if "120b" in m else 1 if "gpt-oss" in m else 2, m))
-            _groq_ok_models = chat
-            log.warning("Using Groq models picked automatically: %s (set llm.groq_models to choose)", chat)
-    except Exception as ex:
-        log.warning("Could not list Groq models (%s); trying the configured names as-is", ex)
-        _groq_ok_models = wanted
-    return _groq_ok_models
-
-
 # ---------------------------------------------------------------- retry wrapper
 def _run(provider: str, model: str, fn, attempts: int, budget: float) -> str:
     """Call fn() with bounded, server-guided retries. Raises RuntimeError and parks the model on failure."""
@@ -240,9 +229,11 @@ def _run(provider: str, model: str, fn, attempts: int, budget: float) -> str:
         try:
             out = fn()
             USAGE[provider] += 1
+            _track(provider, model, "success")
             return out
         except _Retryable as ex:
             last = ex
+            _track(provider, model, "retryable_error", ex)
             if ex.daily:
                 _cooldown[(provider, model)] = time.time() + LONG_COOLDOWN
                 log.warning("%s %s daily quota exhausted -> skipping it for this run", provider, model)
@@ -270,6 +261,7 @@ def _run(provider: str, model: str, fn, attempts: int, budget: float) -> str:
             time.sleep(5)
         except _Fatal as ex:
             last = ex
+            _track(provider, model, "fatal_error", ex)
             _cooldown[(provider, model)] = time.time() + LONG_COOLDOWN
             log.warning("%s %s unusable for this run: %s", provider, model, ex)
             break
@@ -289,12 +281,12 @@ def _try_provider(provider: str, cfg, prompt, system, json_mode, temperature) ->
     elif provider == "openai":
         models = _openai_models(cfg)
         call = _openai
+    elif provider == "openrouter":
+        models = list(cfg.get("openrouter_models") or ["openrouter/auto"])
+        call = _openrouter
     elif provider == "perplexity":
         models = list(cfg.get("perplexity_models") or ["sonar"])
         call = _perplexity
-    else:
-        models = _groq_models(cfg)
-        call = _groq
     errors = []
     for model in models:
         if _cooling(provider, model):
@@ -310,20 +302,21 @@ def _try_provider(provider: str, cfg, prompt, system, json_mode, temperature) ->
 
 # ---------------------------------------------------------------- public API
 DEFAULT_ROLES = {
-    # OpenAI writes the story; Gemini (a different model family) cross-checks it. Fallbacks follow.
-    "write": ["openai", "gemini", "groq", "perplexity"],
-    "check": ["gemini", "groq", "perplexity"],
+    # ChatGPT gathers (see news/gpt_gather.py); Gemini reviews + summarises; OpenAI fact-checks the script.
+    "write": ["gemini", "openai", "openrouter", "perplexity"],    # Gemini summarises the day's content
+    "review": ["gemini", "openrouter", "openai", "perplexity"],   # Gemini reviews what ChatGPT gathered
+    "check": ["openai", "openrouter", "gemini", "perplexity"],    # script fact-check by a different model family
 }
 
 
 def generate(prompt: str, system: str | None = None, json_mode: bool = False, temperature: float = 0.4,
              role: str = "write") -> str:
-    """Gemini first, then Groq. Raises LLMUnavailable when nothing can serve the call."""
+    """Providers are tried in role order. Raises LLMUnavailable when nothing can serve the call."""
     cfg = settings()["llm"]
-    keys = {"gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY", "perplexity": "PERPLEXITY_API_KEY",
-            "openai": "OPENAI_API_KEY"}
+    keys = {"gemini": "GEMINI_API_KEY", "perplexity": "PERPLEXITY_API_KEY",
+            "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
     order = (cfg.get("roles") or {}).get(role) or DEFAULT_ROLES.get(role) or cfg.get("provider_order") \
-        or ["gemini", "groq", "perplexity"]
+        or ["gemini", "perplexity"]
     providers = [p for p in order if p in keys and (p == "gemini" or env(keys[p], required=False))]
     max_idle = float(cfg.get("max_wait_per_call_seconds", 90))
     errors: list[str] = []

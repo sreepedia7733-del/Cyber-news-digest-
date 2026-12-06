@@ -12,6 +12,8 @@ from rapidfuzz import fuzz
 from ..utils import IST, log, load_yaml, sleep_polite, env
 
 UA = {"User-Agent": "Mozilla/5.0 (compatible; CyberDigestBot/1.0)"}
+UA_ARTICLE = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                            "Chrome/124.0 Safari/537.36", "Accept-Language": "en"}   # some sites 403 the bot UA
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,7}", re.I)
 TRACK_RE = re.compile(r"^(utm_|fbclid|gclid|mc_|ref$|cid$)")
 KEYWORDS = {
@@ -101,7 +103,7 @@ def prelim_score(c: dict) -> float:
 def fetch_article(item: dict) -> tuple[str, dict]:
     """Return (text, meta). meta has canonical url and page publication date if declared."""
     try:
-        r = requests.get(item["raw_url"], headers=UA, timeout=25)
+        r = requests.get(item["raw_url"], headers=UA_ARTICLE, timeout=25)
         r.raise_for_status()
         text = trafilatura.extract(r.text, include_comments=False) or ""
         md = trafilatura.extract_metadata(r.text)
