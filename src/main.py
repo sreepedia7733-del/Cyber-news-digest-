@@ -1,223 +1,331 @@
-"""Pipeline orchestrator.  python -m src.main [--dry-run] [English-only] [--skip-upload]"""
-import argparse
+"""OpenAI / Gemini / Perplexity with role-based routing. JSON helper included.
+
+Design notes
+- 429s are classified: a daily-quota 429 parks that model for the rest of the run, a per-minute
+  429 honours the server's retryDelay / Retry-After, and nothing ever sleeps past a per-call budget.
+- Cooldowns are per (provider, model) and are NOT reset when another provider fails, so once
+  everything is down later calls fail instantly with LLMUnavailable instead of re-burning minutes.
+- LLMUnavailable subclasses RuntimeError, so existing `except RuntimeError` code keeps working,
+  but callers can catch it specifically and stop the run early.
+"""
 import json
-import sys
-import traceback
-from pathlib import Path
+import re
+import time
 
-from . import notify
-from .ai import scripts
-from .ai.scripts import StoryRejected
-from .ai import llm
-from .audio import tts
-from .news.fetch import get_followup_candidates, get_top_stories
-from .utils import ROOT, load_state, log, media_duration, now_ist, save_state, settings, setup_logging
-from .video.render import render_video
-from .youtube import metadata, upload
+import requests
+
+from ..utils import env, log, settings
 
 
-def build_language(lang, stories, d, out_dir: Path, cfg, args, state_urls):
-    lang = "en"
-    wd = out_dir / lang
-    wd.mkdir(parents=True, exist_ok=True)
-    scenes = scripts.build_scenes(lang, stories, d)
-    (wd / "script.json").write_text(json.dumps(scenes, ensure_ascii=False, indent=1), encoding="utf-8")
-
-    audio_paths, durations = [], []
-    for i, sc in enumerate(scenes):
-        p = wd / f"a_{i:03d}.mp3"
-        durations.append(tts.synth(sc["narration"], lang, str(p)))
-        audio_paths.append(p)
-    pad = cfg["video"]["scene_pad_seconds"]
-    srt, offsets = tts.build_srt(scenes, durations, pad)
-    srt_path = wd / f"subtitles_{lang}.srt"
-    srt_path.write_text(srt, encoding="utf-8")
-    total_min = (sum(durations) + pad * len(durations)) / 60
-    log.info("[%s] narration length %.1f min", lang, total_min)
-
-    mp4 = wd / f"digest_{lang}.mp4"
-    top = stories[0]
-    thumb = render_video(scenes, audio_paths, durations, lang, scripts.date_label(lang, d), wd, srt_path, mp4,
-                         top[lang]["headline"], top[lang]["severity"])
-    for a in audio_paths:
-        a.unlink(missing_ok=True)
-
-    # ---- quality gate ----
-    q = cfg["quality"]
-    problems = []
-    if not mp4.exists() or mp4.stat().st_size < 5_000_000:
-        problems.append("MP4 missing or suspiciously small")
-    else:
-        vid_min = media_duration(mp4) / 60
-        if not q["min_minutes"] <= vid_min <= q["max_minutes"]:
-            problems.append(f"duration {vid_min:.1f} min outside {q['min_minutes']}-{q['max_minutes']} min")
-    # first scene of each story = offsets of scenes whose story_idx changes
-    story_offsets, seen = [], set()
-    for sc, off in zip(scenes, offsets):
-        if sc["story_idx"] is not None and sc["story_idx"] not in seen:
-            seen.add(sc["story_idx"])
-            story_offsets.append(off)
-
-    title = metadata.build_title(cfg, lang, d, top[lang]["headline"])
-    desc = metadata.build_description(lang, stories, story_offsets, d)
-    tags = metadata.build_tags(cfg, stories)
-    (wd / "metadata.json").write_text(json.dumps({"title": title, "description": desc, "tags": tags, "problems": problems},
-                                                 ensure_ascii=False, indent=1), encoding="utf-8")
-    if args.dry_run or args.skip_upload:
-        log.info("[%s] dry run: skipping upload. Problems: %s", lang, problems or "none")
-        return None, problems
-
-    publish_at = None if problems else upload.next_publish_time(cfg["publish_time_ist"].strip())
-    vid = upload.upload(str(mp4), str(thumb), str(srt_path), title, desc, tags,
-                        cfg["youtube"]["language_codes"][lang], cfg["youtube"]["category_id"], publish_at)
-    return (vid, publish_at), problems
+class LLMUnavailable(RuntimeError):
+    """Every provider/model is exhausted or cooling down; retrying right now is pointless."""
 
 
-def _log_tail(out_dir: Path, n: int = 80) -> str:
+class _Retryable(RuntimeError):
+    def __init__(self, msg: str, wait: float = 0.0, daily: bool = False):
+        super().__init__(msg)
+        self.wait = wait
+        self.daily = daily
+
+
+class _Fatal(RuntimeError):
+    """Auth / unknown model / forbidden: will not fix itself during this run."""
+
+
+USAGE = {"gemini": 0, "perplexity": 0, "openai": 0, "openrouter": 0}   # calls served per provider (daily email)
+_cooldown: dict[tuple[str, str], float] = {}     # (provider, model) -> unix time it may be tried again
+_last_call = 0.0
+LONG_COOLDOWN = 6 * 3600                         # "for the rest of this run"
+
+
+# ---------------------------------------------------------------- helpers
+def _throttle(interval: float) -> None:
+    global _last_call
+    wait = interval - (time.time() - _last_call)
+    if wait > 0:
+        time.sleep(wait)
+    _last_call = time.time()
+
+
+def _timeout() -> float:
+    """Per-request timeout. 180s per call was why a hung Gemini endpoint stalled the run for minutes."""
+    return float(settings()["llm"].get("request_timeout_seconds", 60))
+
+
+def _cooling(provider: str, model: str) -> bool:
+    return _cooldown.get((provider, model), 0.0) > time.time()
+
+
+def _retry_after(r: requests.Response) -> float:
     try:
-        return "\n".join((out_dir / "run.log").read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
-    except OSError:
-        return "(no run.log)"
+        return float(r.headers.get("retry-after", 0))
+    except ValueError:
+        return 0.0
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--dry-run", action="store_true", help="build everything, upload nothing")
-    ap.add_argument("--skip-upload", action="store_true")
-    args = ap.parse_args()
-
-    cfg = settings()
-    d = now_ist().date()
-    out_dir = ROOT / "out" / d.isoformat()
-    setup_logging(out_dir / "run.log")
-    langs = ["en"]
-    state = load_state()
-
+def _gemini_429(r: requests.Response) -> tuple[float, bool]:
+    """Return (seconds to wait, is_daily_quota) from a Gemini 429 body."""
+    wait, daily = _retry_after(r), False
     try:
-        # First look for developments to stories published during the previous 30 days.
-        followup_candidates = get_followup_candidates(cfg, state)
-        followups, followup_urls = [], set()
-        validation_issues = []
-        for candidate in followup_candidates:
-            followup_urls.add(candidate["canonical_url"])
-            try:
-                verdict = scripts.validate_followup(candidate)
-                if not verdict.get("material_update"):
-                    log.info("FOLLOW-UP REJECTED (%s): %s", verdict.get("reason", "not material"), candidate["title"][:80])
-                    continue
-                item = {
-                    "id": candidate["story_id"], "title": candidate["title"], "url": candidate["url"],
-                    "source": candidate["source"], "published_label": candidate["published_label"],
-                    "sources": [{"name": candidate["source"], "url": candidate["url"],
-                                 "published_label": candidate["published_label"]}],
-                    "cves": candidate["cves"], "cvss": None, "epss": None, "kev": False,
-                    "score": 0, "text": candidate["text"], "all_urls": candidate["all_urls"],
-                    "is_followup": True, "previous_story_id": candidate["story_id"],
-                    "previous_title": candidate["previous_title"],
-                    "update_summary": verdict.get("update_summary", "Verified development"),
-                }
-                item["en"] = scripts.build_story_en(item)
-                followups.append(item)
-                log.info("FOLLOW-UP ACCEPTED: %s -> %s", candidate["previous_title"][:55], candidate["title"][:70])
-            except StoryRejected as ex:
-                issue = f"Follow-up validation rejected '{candidate['title'][:80]}': {ex}"
-                validation_issues.append(issue)
-                log.warning("%s", issue)
-            except llm.LLMUnavailable as ex:
-                issue = f"LLM unavailable during follow-ups, skipping the rest: {str(ex)[:300]}"
-                validation_issues.append(issue)
-                log.error("%s", issue)
-                break
-            except Exception as ex:
-                issue = f"Follow-up failed '{candidate['title'][:80]}': {type(ex).__name__}: {str(ex)[:200]}"
-                validation_issues.append(issue)
-                log.exception("%s", issue)
+        for d in r.json().get("error", {}).get("details", []):
+            t = d.get("@type", "")
+            if t.endswith("RetryInfo"):
+                m = re.match(r"([\d.]+)s", str(d.get("retryDelay", "")))
+                if m:
+                    wait = max(wait, float(m.group(1)))
+            if t.endswith("QuotaFailure"):
+                for v in d.get("violations", []):
+                    if "PerDay" in f"{v.get('quotaId', '')}{v.get('quotaMetric', '')}":
+                        daily = True
+    except (ValueError, AttributeError):
+        pass
+    return wait, daily
 
-        # Give priority to follow-ups, but preserve slots for genuinely new stories.
-        followups = followups[:cfg["news"]["max_stories"]]
-        candidates = get_top_stories(cfg, state, exclude_urls=followup_urls)
-        stories = list(followups)
-        for s in candidates:
-            if len(stories) >= cfg["news"]["max_stories"]:
-                break
-            try:
-                s["en"] = scripts.build_story_en(s)
-                stories.append(s)
-                log.info("ACCEPTED: %s", s["title"][:80])
-            except StoryRejected as ex:
-                issue = f"New-story validation rejected '{s['title'][:80]}': {ex}"
-                validation_issues.append(issue)
-                log.warning("%s", issue)
-            except llm.LLMUnavailable as ex:
-                # Every provider is down/cooling: further stories would fail the same way. Stop and
-                # keep what was already accepted instead of crashing the whole run.
-                issue = f"LLM unavailable, stopped after {len(stories)} stories: {str(ex)[:300]}"
-                validation_issues.append(issue)
-                log.error("%s", issue)
-                break
-            except Exception as ex:   # one bad story must not sink the run
-                issue = f"Story failed '{s['title'][:80]}': {type(ex).__name__}: {str(ex)[:200]}"
-                validation_issues.append(issue)
-                log.exception("%s", issue)
-        if len(stories) < cfg["news"]["min_stories"]:
-            message = (f"VALIDATION ALERT: Cyber Digest {d}: only {len(stories)} verified stories "
-                       f"(minimum {cfg['news']['min_stories']}). No video produced.")
-            log.error(message)
-            notify.send_email("WARNING: Cyber Digest validation failed",
-                              message + "\n\n" + "\n".join(validation_issues) + "\n\n--- last log lines ---\n" + _log_tail(out_dir),
-                              attachments=[out_dir / "run.log"])
-            return 1
-        (out_dir / "stories.json").write_text(json.dumps(stories, ensure_ascii=False, indent=1, default=str),
-                                              encoding="utf-8")
-        report = []
-        for lang in langs:
-            result, problems = build_language(lang, stories, d, out_dir, cfg, args, state["urls"])
-            if result:
-                vid, when = result
-                report.append(f"{lang.upper()}: https://youtu.be/{vid} " +
-                              (f"scheduled {when.astimezone().isoformat()}" if when else "PRIVATE (needs review)"))
-            if problems:
-                report.append(f"{lang.upper()} quality issues: {'; '.join(problems)}")
-        if not (args.dry_run or args.skip_upload):
-            for s in stories:
-                state["urls"] += s["all_urls"]
-                state["cves"] += s["cves"]
-                if s.get("is_followup"):
-                    tracked = state.get("stories", {}).get(s["previous_story_id"], {})
-                    tracked.setdefault("verified_updates", []).append({
-                        "date": d.isoformat(), "title": s["title"], "summary": s.get("update_summary", ""),
-                        "source": s["url"], "verified": True,
-                    })
-                    tracked["last_checked"] = d.isoformat()
-                    tracked["last_updated"] = d.isoformat()
-                    state.setdefault("stories", {})[s["previous_story_id"]] = tracked
-                else:
-                    state.setdefault("stories", {})[s["id"]] = {
-                        "title": s["title"], "summary": s["text"][:1200], "urls": s["all_urls"],
-                        "cves": s["cves"], "first_published": now_ist().isoformat(),
-                        "last_checked": d.isoformat(), "last_updated": None, "verified_updates": [],
-                    }
-            save_state(state)
-        report_text = (("DRY RUN complete" if args.dry_run else "Cyber Digest daily report") + f" {d}\n"
-                       + f"Stories included: {len(stories)}\n"
-                       + f"Verified follow-up updates: {len(followups)}\n"
-                       + f"Validation rejections: {len(validation_issues)}\n"
-                       + f"LLM calls - Gemini: {llm.USAGE['gemini']}, Groq: {llm.USAGE['groq']}"
-                       + (" (Gemini was unavailable; Groq compiled part of this digest)\n" if llm.USAGE["groq"] else "\n")
-                       + "\n".join(report))
-        notify.send(report_text, subject=f"Cyber Digest daily report - {d}")
-        if validation_issues:
-            notify.send_email("WARNING: Cyber Digest content validation issues",
-                              f"{d} - Some candidate stories were rejected by validation.\n\n"
-                              + "\n".join(validation_issues))
-        return 0
+
+# ---------------------------------------------------------------- raw calls
+def _gemini(prompt, system, json_mode, temperature, model) -> str:
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": temperature},
+    }
+    if system:
+        body["systemInstruction"] = {"parts": [{"text": system}]}
+    if json_mode:
+        body["generationConfig"]["responseMimeType"] = "application/json"
+    r = requests.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        headers={"x-goog-api-key": env("GEMINI_API_KEY"), "Content-Type": "application/json"},
+        json=body, timeout=_timeout(),
+    )
+    if r.status_code == 429:
+        wait, daily = _gemini_429(r)
+        raise _Retryable(f"retryable 429{' (daily quota)' if daily else ''}", wait, daily)
+    if r.status_code in (500, 502, 503, 504):
+        raise _Retryable(f"retryable {r.status_code}", _retry_after(r))
+    if r.status_code in (401, 403, 404):
+        raise _Fatal(f"Gemini HTTP {r.status_code}: {r.text[:300]}")
+    r.raise_for_status()
+    cands = r.json().get("candidates") or []
+    if not cands or "content" not in cands[0]:
+        raise RuntimeError(f"Gemini returned no content (blocked?): {r.text[:300]}")
+    return "".join(p.get("text", "") for p in cands[0]["content"].get("parts", []))
+
+
+def _openrouter(prompt, system, json_mode, temperature, model) -> str:
+    """OpenRouter (OpenAI-compatible gateway to many models). response_format is not sent because many routed
+    models reject it; JSON is requested in the prompt and generate_json strips fences / retries."""
+    cfg = settings()["llm"]
+    if json_mode:
+        prompt += "\n\nRespond with ONLY one valid JSON object. No prose, no markdown fences."
+    msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+    r = requests.post(cfg.get("openrouter_url", "https://openrouter.ai/api/v1/chat/completions"),
+                      headers={"Authorization": f"Bearer {env('OPENROUTER_API_KEY')}",
+                               "X-Title": "Cyber News Digest"},
+                      json={"model": model, "messages": msgs, "temperature": temperature}, timeout=_timeout())
+    if r.status_code in (429, 500, 502, 503, 504):
+        raise _Retryable(f"OpenRouter retryable {r.status_code}: {r.text[:200]}", _retry_after(r))
+    if r.status_code in (400, 401, 402, 403, 404):    # 402 = out of credits
+        raise _Fatal(f"OpenRouter HTTP {r.status_code}: {r.text[:300]}")
+    if not r.ok:
+        raise RuntimeError(f"OpenRouter HTTP {r.status_code}: {r.text[:400]}")
+    data = r.json()
+    if data.get("error"):                              # OpenRouter can return 200 with an error body
+        raise RuntimeError(f"OpenRouter error: {str(data['error'])[:300]}")
+    return data["choices"][0]["message"]["content"] or ""
+
+
+def _perplexity(prompt, system, json_mode, temperature, model) -> str:
+    """Perplexity Sonar (chat-completions style). Sonar has no json_object mode, so JSON is requested in the
+    prompt; generate_json already strips code fences and retries on bad JSON. Citation markers like [1] that
+    Sonar sometimes appends are stripped from JSON output."""
+    cfg = settings()["llm"]
+    url = cfg.get("perplexity_url", "https://api.perplexity.ai/v1/sonar")
+    if json_mode:
+        prompt += "\n\nRespond with ONLY one valid JSON object. No prose, no markdown fences, no citation markers."
+    msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+    r = requests.post(url, headers={"Authorization": f"Bearer {env('PERPLEXITY_API_KEY')}",
+                                    "Content-Type": "application/json"},
+                      json={"model": model, "messages": msgs, "temperature": temperature}, timeout=_timeout())
+    if r.status_code in (429, 500, 502, 503, 504):
+        raise _Retryable(f"Perplexity retryable {r.status_code}: {r.text[:200]}", _retry_after(r))
+    if r.status_code in (401, 403, 404):
+        raise _Fatal(f"Perplexity HTTP {r.status_code} at {url}: {r.text[:300]}")
+    if not r.ok:
+        raise RuntimeError(f"Perplexity HTTP {r.status_code}: {r.text[:400]}")
+    text = r.json()["choices"][0]["message"]["content"]
+    return re.sub(r"\[\d{1,2}\]", "", text) if json_mode else text
+
+
+_openai_ok_models: list[str] | None = None
+
+
+def _openai(prompt, system, json_mode, temperature, model) -> str:
+    msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+    body = {"model": model, "messages": msgs}
+    if temperature is not None and not re.match(r"(o\d|gpt-5)", model):   # reasoning models reject temperature
+        body["temperature"] = temperature
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
+    r = requests.post(settings()["llm"].get("openai_url", "https://api.openai.com/v1/chat/completions"),
+                      headers={"Authorization": f"Bearer {env('OPENAI_API_KEY')}"}, json=body, timeout=_timeout())
+    if r.status_code == 429 and "insufficient_quota" in r.text:
+        raise _Fatal(f"OpenAI quota/billing exhausted: {r.text[:200]}")
+    if r.status_code in (429, 500, 502, 503, 504):
+        raise _Retryable(f"OpenAI retryable {r.status_code}: {r.text[:200]}", _retry_after(r))
+    if r.status_code in (400, 401, 403, 404):
+        raise _Fatal(f"OpenAI HTTP {r.status_code}: {r.text[:300]}")
+    if not r.ok:
+        raise RuntimeError(f"OpenAI HTTP {r.status_code}: {r.text[:400]}")
+    return r.json()["choices"][0]["message"]["content"] or ""
+
+
+def _openai_models(cfg) -> list[str]:
+    """Configured OpenAI models this key can use; if none match, pick chat models from /v1/models."""
+    global _openai_ok_models
+    if _openai_ok_models is not None:
+        return _openai_ok_models
+    wanted = list(cfg.get("openai_models") or ["gpt-4o-mini"])
+    try:
+        r = requests.get("https://api.openai.com/v1/models",
+                         headers={"Authorization": f"Bearer {env('OPENAI_API_KEY')}"}, timeout=30)
+        r.raise_for_status()
+        available = sorted(m["id"] for m in r.json().get("data", []))
+        _openai_ok_models = [m for m in wanted if m in available]
+        if len(_openai_ok_models) < len(wanted):
+            log.warning("OpenAI models not available to this key: %s",
+                        [m for m in wanted if m not in available])
+        if not _openai_ok_models:
+            skip = re.compile(r"audio|realtime|tts|whisper|transcribe|image|embed|moderation|search|"
+                              r"instruct|codex|dall|sora|preview|\d{4}-\d{2}-\d{2}", re.I)
+            _openai_ok_models = [m for m in available if m.startswith(("gpt-", "o")) and not skip.search(m)]
+            log.warning("Using OpenAI models picked automatically: %s (set llm.openai_models to choose)",
+                        _openai_ok_models[:6])
     except Exception as ex:
-        log.error("Pipeline failed: %s", traceback.format_exc())
-        notify.send_email(f"ALERT: Cyber Digest pipeline failed - {str(ex)[:80]}",
-                          f"Cyber Digest FAILED {d}: {ex}\n\n{traceback.format_exc()}\n--- last log lines ---\n{_log_tail(out_dir)}",
-                          attachments=[out_dir / "run.log"])
-        return 1
+        log.warning("Could not list OpenAI models (%s); trying the configured names as-is", ex)
+        _openai_ok_models = wanted
+    return _openai_ok_models
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+# ---------------------------------------------------------------- retry wrapper
+def _run(provider: str, model: str, fn, attempts: int, budget: float) -> str:
+    """Call fn() with bounded, server-guided retries. Raises RuntimeError and parks the model on failure."""
+    spent, last = 0.0, None
+    for attempt in range(attempts):
+        _throttle(settings()["llm"]["min_interval_seconds"])
+        try:
+            out = fn()
+            USAGE[provider] += 1
+            return out
+        except _Retryable as ex:
+            last = ex
+            if ex.daily:
+                _cooldown[(provider, model)] = time.time() + LONG_COOLDOWN
+                log.warning("%s %s daily quota exhausted -> skipping it for this run", provider, model)
+                break
+            wait = ex.wait or min(15 * 2 ** attempt, 60)
+            if attempt == attempts - 1 or spent + wait > budget:
+                _cooldown[(provider, model)] = time.time() + max(wait, 60)
+                log.warning("%s %s attempt %d/%d failed: %s -> cooling down %.0fs",
+                            provider, model, attempt + 1, attempts, ex, max(wait, 60))
+                break
+            log.warning("%s %s attempt %d/%d failed: %s (waiting %.0fs)",
+                        provider, model, attempt + 1, attempts, ex, wait)
+            time.sleep(wait)
+            spent += wait
+        except (requests.Timeout, requests.ConnectionError) as ex:
+            # Network hang/reset: allow one retry, then park the model for a few minutes.
+            last = ex
+            if attempt >= 1:
+                _cooldown[(provider, model)] = time.time() + 300
+                log.warning("%s %s timed out/unreachable twice -> cooling down 300s: %s",
+                            provider, model, str(ex)[:150])
+                break
+            log.warning("%s %s timed out/unreachable (attempt %d/%d): %s",
+                        provider, model, attempt + 1, attempts, str(ex)[:150])
+            time.sleep(5)
+        except _Fatal as ex:
+            last = ex
+            _cooldown[(provider, model)] = time.time() + LONG_COOLDOWN
+            log.warning("%s %s unusable for this run: %s", provider, model, ex)
+            break
+        except Exception as ex:          # malformed/blocked response: try the next model, don't park this one
+            last = ex
+            log.warning("%s %s failed (not retryable): %s", provider, model, ex)
+            break
+    raise RuntimeError(f"{provider} {model}: {last}")
+
+
+def _try_provider(provider: str, cfg, prompt, system, json_mode, temperature) -> str:
+    attempts = int(cfg.get("attempts_per_model", 3))
+    budget = float(cfg.get("max_wait_per_call_seconds", 90))
+    if provider == "gemini":
+        models = [cfg["model"]] + list(cfg.get("fallback_models") or [])
+        call = _gemini
+    elif provider == "openai":
+        models = _openai_models(cfg)
+        call = _openai
+    elif provider == "openrouter":
+        models = list(cfg.get("openrouter_models") or ["openrouter/auto"])
+        call = _openrouter
+    elif provider == "perplexity":
+        models = list(cfg.get("perplexity_models") or ["sonar"])
+        call = _perplexity
+    errors = []
+    for model in models:
+        if _cooling(provider, model):
+            errors.append(f"{provider} {model}: cooling down")
+            continue
+        try:
+            return _run(provider, model, lambda m=model: call(prompt, system, json_mode, temperature, m),
+                        attempts, budget)
+        except RuntimeError as ex:
+            errors.append(str(ex))
+    raise RuntimeError("; ".join(errors) or f"{provider}: no usable models")
+
+
+# ---------------------------------------------------------------- public API
+DEFAULT_ROLES = {
+    # OpenAI writes the story; Gemini (a different model family) cross-checks it. Fallbacks follow.
+    "write": ["openai", "gemini", "openrouter", "perplexity"],
+    "check": ["gemini", "openrouter", "perplexity"],
+}
+
+
+def generate(prompt: str, system: str | None = None, json_mode: bool = False, temperature: float = 0.4,
+             role: str = "write") -> str:
+    """Providers are tried in role order. Raises LLMUnavailable when nothing can serve the call."""
+    cfg = settings()["llm"]
+    keys = {"gemini": "GEMINI_API_KEY", "perplexity": "PERPLEXITY_API_KEY",
+            "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
+    order = (cfg.get("roles") or {}).get(role) or DEFAULT_ROLES.get(role) or cfg.get("provider_order") \
+        or ["gemini", "perplexity"]
+    providers = [p for p in order if p in keys and (p == "gemini" or env(keys[p], required=False))]
+    max_idle = float(cfg.get("max_wait_per_call_seconds", 90))
+    errors: list[str] = []
+    for round_ in range(2):
+        errors = []
+        for p in providers:
+            try:
+                return _try_provider(p, cfg, prompt, system, json_mode, temperature)
+            except RuntimeError as ex:
+                errors.append(str(ex))
+        # Everything failed. If something comes back soon (per-minute limit), wait once, otherwise give up.
+        upcoming = [t - time.time() for t in _cooldown.values() if t > time.time()]
+        soonest = min(upcoming) if upcoming else None
+        if round_ == 0 and soonest is not None and soonest <= max_idle:
+            log.warning("All providers cooling down; waiting %.0fs for the earliest to recover", soonest)
+            time.sleep(soonest + 1)
+            continue
+        break
+    raise LLMUnavailable("LLM unavailable. " + " | ".join(errors))
+
+
+def generate_json(prompt: str, system: str | None = None, temperature: float = 0.3, role: str = "write") -> dict:
+    for attempt in range(3):
+        raw = generate(prompt, system, json_mode=True, temperature=temperature, role=role)
+        raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.M).strip()
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as ex:
+            log.warning("Bad JSON from LLM (attempt %d): %s", attempt + 1, ex)
+    raise RuntimeError("LLM did not return valid JSON")
