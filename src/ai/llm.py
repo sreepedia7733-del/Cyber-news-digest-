@@ -34,7 +34,7 @@ class _Fatal(RuntimeError):
     """Auth / unknown model / forbidden: will not fix itself during this run."""
 
 
-USAGE = {"gemini": 0, "groq": 0}                 # calls served per provider (reported in the daily email)
+USAGE = {"gemini": 0, "groq": 0, "perplexity": 0, "openai": 0}   # calls served per provider (daily email)
 _cooldown: dict[tuple[str, str], float] = {}     # (provider, model) -> unix time it may be tried again
 _groq_ok_models: list[str] | None = None
 _last_call = 0.0
@@ -48,6 +48,11 @@ def _throttle(interval: float) -> None:
     if wait > 0:
         time.sleep(wait)
     _last_call = time.time()
+
+
+def _timeout() -> float:
+    """Per-request timeout. 180s per call was why a hung Gemini endpoint stalled the run for minutes."""
+    return float(settings()["llm"].get("request_timeout_seconds", 60))
 
 
 def _cooling(provider: str, model: str) -> bool:
@@ -93,7 +98,7 @@ def _gemini(prompt, system, json_mode, temperature, model) -> str:
     r = requests.post(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         headers={"x-goog-api-key": env("GEMINI_API_KEY"), "Content-Type": "application/json"},
-        json=body, timeout=180,
+        json=body, timeout=_timeout(),
     )
     if r.status_code == 429:
         wait, daily = _gemini_429(r)
@@ -115,7 +120,7 @@ def _groq(prompt, system, json_mode, temperature, model) -> str:
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     r = requests.post("https://api.groq.com/openai/v1/chat/completions",
-                      headers={"Authorization": f"Bearer {env('GROQ_API_KEY')}"}, json=body, timeout=180)
+                      headers={"Authorization": f"Bearer {env('GROQ_API_KEY')}"}, json=body, timeout=_timeout())
     if r.status_code in (429, 500, 502, 503, 504):
         raise _Retryable(f"Groq retryable {r.status_code}: {r.text[:200]}", _retry_after(r))
     if r.status_code in (401, 403, 404):
@@ -123,6 +128,78 @@ def _groq(prompt, system, json_mode, temperature, model) -> str:
     if not r.ok:
         raise RuntimeError(f"Groq HTTP {r.status_code}: {r.text[:400]}")
     return r.json()["choices"][0]["message"]["content"]
+
+
+def _perplexity(prompt, system, json_mode, temperature, model) -> str:
+    """Perplexity Sonar (chat-completions style). Sonar has no json_object mode, so JSON is requested in the
+    prompt; generate_json already strips code fences and retries on bad JSON. Citation markers like [1] that
+    Sonar sometimes appends are stripped from JSON output."""
+    cfg = settings()["llm"]
+    url = cfg.get("perplexity_url", "https://api.perplexity.ai/v1/sonar")
+    if json_mode:
+        prompt += "\n\nRespond with ONLY one valid JSON object. No prose, no markdown fences, no citation markers."
+    msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+    r = requests.post(url, headers={"Authorization": f"Bearer {env('PERPLEXITY_API_KEY')}",
+                                    "Content-Type": "application/json"},
+                      json={"model": model, "messages": msgs, "temperature": temperature}, timeout=_timeout())
+    if r.status_code in (429, 500, 502, 503, 504):
+        raise _Retryable(f"Perplexity retryable {r.status_code}: {r.text[:200]}", _retry_after(r))
+    if r.status_code in (401, 403, 404):
+        raise _Fatal(f"Perplexity HTTP {r.status_code} at {url}: {r.text[:300]}")
+    if not r.ok:
+        raise RuntimeError(f"Perplexity HTTP {r.status_code}: {r.text[:400]}")
+    text = r.json()["choices"][0]["message"]["content"]
+    return re.sub(r"\[\d{1,2}\]", "", text) if json_mode else text
+
+
+_openai_ok_models: list[str] | None = None
+
+
+def _openai(prompt, system, json_mode, temperature, model) -> str:
+    msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+    body = {"model": model, "messages": msgs}
+    if temperature is not None and not re.match(r"(o\d|gpt-5)", model):   # reasoning models reject temperature
+        body["temperature"] = temperature
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
+    r = requests.post(settings()["llm"].get("openai_url", "https://api.openai.com/v1/chat/completions"),
+                      headers={"Authorization": f"Bearer {env('OPENAI_API_KEY')}"}, json=body, timeout=_timeout())
+    if r.status_code == 429 and "insufficient_quota" in r.text:
+        raise _Fatal(f"OpenAI quota/billing exhausted: {r.text[:200]}")
+    if r.status_code in (429, 500, 502, 503, 504):
+        raise _Retryable(f"OpenAI retryable {r.status_code}: {r.text[:200]}", _retry_after(r))
+    if r.status_code in (400, 401, 403, 404):
+        raise _Fatal(f"OpenAI HTTP {r.status_code}: {r.text[:300]}")
+    if not r.ok:
+        raise RuntimeError(f"OpenAI HTTP {r.status_code}: {r.text[:400]}")
+    return r.json()["choices"][0]["message"]["content"] or ""
+
+
+def _openai_models(cfg) -> list[str]:
+    """Configured OpenAI models this key can use; if none match, pick chat models from /v1/models."""
+    global _openai_ok_models
+    if _openai_ok_models is not None:
+        return _openai_ok_models
+    wanted = list(cfg.get("openai_models") or ["gpt-4o-mini"])
+    try:
+        r = requests.get("https://api.openai.com/v1/models",
+                         headers={"Authorization": f"Bearer {env('OPENAI_API_KEY')}"}, timeout=30)
+        r.raise_for_status()
+        available = sorted(m["id"] for m in r.json().get("data", []))
+        _openai_ok_models = [m for m in wanted if m in available]
+        if len(_openai_ok_models) < len(wanted):
+            log.warning("OpenAI models not available to this key: %s",
+                        [m for m in wanted if m not in available])
+        if not _openai_ok_models:
+            skip = re.compile(r"audio|realtime|tts|whisper|transcribe|image|embed|moderation|search|"
+                              r"instruct|codex|dall|sora|preview|\d{4}-\d{2}-\d{2}", re.I)
+            _openai_ok_models = [m for m in available if m.startswith(("gpt-", "o")) and not skip.search(m)]
+            log.warning("Using OpenAI models picked automatically: %s (set llm.openai_models to choose)",
+                        _openai_ok_models[:6])
+    except Exception as ex:
+        log.warning("Could not list OpenAI models (%s); trying the configured names as-is", ex)
+        _openai_ok_models = wanted
+    return _openai_ok_models
 
 
 def _groq_models(cfg) -> list[str]:
@@ -141,6 +218,13 @@ def _groq_models(cfg) -> list[str]:
         if missing:
             log.warning("Groq models not available to this key: %s. Models this key CAN use: %s",
                         missing, available)
+        if not _groq_ok_models:
+            # Self-heal: pick text-chat models from what the key can use (skip speech, guard and TTS models).
+            skip = re.compile(r"whisper|orpheus|guard|safeguard|allam|tts|embed", re.I)
+            chat = [m for m in available if not skip.search(m)]
+            chat.sort(key=lambda m: (0 if "120b" in m else 1 if "gpt-oss" in m else 2, m))
+            _groq_ok_models = chat
+            log.warning("Using Groq models picked automatically: %s (set llm.groq_models to choose)", chat)
     except Exception as ex:
         log.warning("Could not list Groq models (%s); trying the configured names as-is", ex)
         _groq_ok_models = wanted
@@ -173,6 +257,17 @@ def _run(provider: str, model: str, fn, attempts: int, budget: float) -> str:
                         provider, model, attempt + 1, attempts, ex, wait)
             time.sleep(wait)
             spent += wait
+        except (requests.Timeout, requests.ConnectionError) as ex:
+            # Network hang/reset: allow one retry, then park the model for a few minutes.
+            last = ex
+            if attempt >= 1:
+                _cooldown[(provider, model)] = time.time() + 300
+                log.warning("%s %s timed out/unreachable twice -> cooling down 300s: %s",
+                            provider, model, str(ex)[:150])
+                break
+            log.warning("%s %s timed out/unreachable (attempt %d/%d): %s",
+                        provider, model, attempt + 1, attempts, str(ex)[:150])
+            time.sleep(5)
         except _Fatal as ex:
             last = ex
             _cooldown[(provider, model)] = time.time() + LONG_COOLDOWN
@@ -191,6 +286,12 @@ def _try_provider(provider: str, cfg, prompt, system, json_mode, temperature) ->
     if provider == "gemini":
         models = [cfg["model"]] + list(cfg.get("fallback_models") or [])
         call = _gemini
+    elif provider == "openai":
+        models = _openai_models(cfg)
+        call = _openai
+    elif provider == "perplexity":
+        models = list(cfg.get("perplexity_models") or ["sonar"])
+        call = _perplexity
     else:
         models = _groq_models(cfg)
         call = _groq
@@ -208,10 +309,22 @@ def _try_provider(provider: str, cfg, prompt, system, json_mode, temperature) ->
 
 
 # ---------------------------------------------------------------- public API
-def generate(prompt: str, system: str | None = None, json_mode: bool = False, temperature: float = 0.4) -> str:
+DEFAULT_ROLES = {
+    # OpenAI writes the story; Gemini (a different model family) cross-checks it. Fallbacks follow.
+    "write": ["openai", "gemini", "groq", "perplexity"],
+    "check": ["gemini", "groq", "perplexity"],
+}
+
+
+def generate(prompt: str, system: str | None = None, json_mode: bool = False, temperature: float = 0.4,
+             role: str = "write") -> str:
     """Gemini first, then Groq. Raises LLMUnavailable when nothing can serve the call."""
     cfg = settings()["llm"]
-    providers = ["gemini"] + (["groq"] if env("GROQ_API_KEY", required=False) else [])
+    keys = {"gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY", "perplexity": "PERPLEXITY_API_KEY",
+            "openai": "OPENAI_API_KEY"}
+    order = (cfg.get("roles") or {}).get(role) or DEFAULT_ROLES.get(role) or cfg.get("provider_order") \
+        or ["gemini", "groq", "perplexity"]
+    providers = [p for p in order if p in keys and (p == "gemini" or env(keys[p], required=False))]
     max_idle = float(cfg.get("max_wait_per_call_seconds", 90))
     errors: list[str] = []
     for round_ in range(2):
@@ -232,9 +345,9 @@ def generate(prompt: str, system: str | None = None, json_mode: bool = False, te
     raise LLMUnavailable("LLM unavailable. " + " | ".join(errors))
 
 
-def generate_json(prompt: str, system: str | None = None, temperature: float = 0.3) -> dict:
+def generate_json(prompt: str, system: str | None = None, temperature: float = 0.3, role: str = "write") -> dict:
     for attempt in range(3):
-        raw = generate(prompt, system, json_mode=True, temperature=temperature)
+        raw = generate(prompt, system, json_mode=True, temperature=temperature, role=role)
         raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.M).strip()
         try:
             return json.loads(raw)
