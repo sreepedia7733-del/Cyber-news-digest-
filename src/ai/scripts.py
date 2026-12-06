@@ -118,7 +118,7 @@ NEW ARTICLE SOURCE: {candidate['source']} ({candidate['url']})
 NEW ARTICLE TEXT:
 {candidate['text'][:6000]}
 """
-    verdict = generate_json(prompt, SYSTEM, temperature=0.0)
+    verdict = generate_json(prompt, SYSTEM, temperature=0.0, role="check")
     return verdict
 
 
@@ -136,7 +136,7 @@ def _check_segment(seg: dict, story: dict, source_text: str) -> None:
         raise StoryRejected(f"narration length {total} words is out of range; it must be 200-520 words in total")
     # LLM claim check against the source
     verdict = generate_json(CHECK_PROMPT.format(text=source_text, segment=json.dumps(seg, ensure_ascii=False)),
-                            SYSTEM, temperature=0.0)
+                            SYSTEM, temperature=0.0, role="check")   # independent model cross-checks the writer
     if not verdict.get("ok"):
         raise StoryRejected(f"fact-check failed: {verdict.get('issues')}")
 
