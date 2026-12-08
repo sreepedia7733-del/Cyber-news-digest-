@@ -37,6 +37,12 @@ class Checkpoints:
         except (OSError, ValueError):
             return None
 
+    def saved_at(self, phase: str) -> str:
+        try:
+            return json.loads(self._path(phase).read_text(encoding="utf-8")).get("saved_at", "")
+        except (OSError, ValueError):
+            return ""
+
     def save(self, phase: str, data: dict) -> None:
         p = self._path(phase)
         tmp = p.with_suffix(".tmp")

@@ -101,6 +101,7 @@ jobs:
           name: digest-${{ github.run_id }}
           path: |
             out/**/run.log
+            out/**/news_board.xlsx
             out/**/stories.json
             out/**/*/script.json
             out/**/*/metadata.json

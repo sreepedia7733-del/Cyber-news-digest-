@@ -20,6 +20,7 @@ from . import notify
 from .ai import llm, review, scripts
 from .ai.scripts import StoryRejected
 from .audio import tts
+from .board import write_board
 from .checkpoint import PHASES, Checkpoints
 from .news.fetch import get_followup_candidates, get_top_stories
 from .news.gpt_gather import gather_news
@@ -381,17 +382,22 @@ def main() -> int:
 
         phase = "gather"
         followup_candidates, candidates = phase_gather(cfg, state, cp, today, sheet)
+        write_board(out_dir, cp)
         phase = "validate"
         followups, candidates, validation_issues = phase_validate(
             cfg, state, cp, today, sheet, followup_candidates, candidates)
+        write_board(out_dir, cp)
         phase = "summarize"
         stories = phase_summarize(cfg, cp, followups, candidates, validation_issues)
         (out_dir / "stories.json").write_text(json.dumps(stories, ensure_ascii=False, indent=1, default=str),
                                               encoding="utf-8")
+        write_board(out_dir, cp)
         phase = "content"
         content = phase_content(cfg, cp, stories, d, wd)
+        write_board(out_dir, cp)
         phase = "video"
         video = phase_video(cfg, cp, stories, content, d, wd)
+        write_board(out_dir, cp)
         phase = "publish"
         report = phase_publish(cfg, state, cp, args, stories, content, video, d, today, sheet)
 
@@ -401,7 +407,8 @@ def main() -> int:
                        + f"Validation rejections: {len(validation_issues)}\n"
                        + "LLM calls - " + ", ".join(f"{k}: {v}" for k, v in llm.USAGE.items()) + "\n"
                        + "\n".join(report))
-        notify.send(report_text, subject=f"Cyber Digest daily report - {d}")
+        board = write_board(out_dir, cp)
+        notify.send_email(f"Cyber Digest daily report - {d}", report_text, attachments=[board] if board else None)
         if validation_issues:
             notify.send_email("WARNING: Cyber Digest content validation issues",
                               f"{d} - Some candidate stories were rejected by validation.\n\n"
@@ -418,12 +425,13 @@ def main() -> int:
         return 1
     except Exception as ex:
         log.error("Pipeline failed in phase '%s': %s", phase, traceback.format_exc())
+        board = write_board(out_dir, cp)
         notify.send_email(f"ALERT: Cyber Digest pipeline failed in phase '{phase}' - {str(ex)[:60]}",
                           f"Cyber Digest FAILED {d} in phase '{phase}': {ex}\n\n"
                           f"Phases already finished are saved ({cp.status()}). Run the same job again and it resumes "
                           f"at '{phase}' without repeating the earlier phases.\n\n"
                           f"{traceback.format_exc()}\n--- last log lines ---\n{_log_tail(out_dir)}",
-                          attachments=[out_dir / "run.log"])
+                          attachments=[out_dir / "run.log"] + ([board] if board else []))
         return 1
 
 

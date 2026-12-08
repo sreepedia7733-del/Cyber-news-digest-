@@ -21,7 +21,11 @@ def send_email(subject: str, text: str, attachments: list | None = None) -> bool
     for path in attachments or []:
         p = Path(path)
         if p.exists() and p.stat().st_size < 20_000_000:
-            msg.add_attachment(p.read_bytes(), maintype="text", subtype="plain", filename=p.name)
+            if p.suffix == ".xlsx":
+                msg.add_attachment(p.read_bytes(), maintype="application",
+                                   subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename=p.name)
+            else:
+                msg.add_attachment(p.read_bytes(), maintype="text", subtype="plain", filename=p.name)
     try:
         with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as smtp:
             smtp.login(username, password)
