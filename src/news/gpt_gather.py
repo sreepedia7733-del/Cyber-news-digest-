@@ -7,8 +7,10 @@ Flow
      the Gemini cross-check verifies against, so the narration is grounded in the linked article itself.
   4. Stories are returned in the same dict shape the RSS pipeline produces.
 
-Any failure raises GatherError; main.py then falls back to the RSS feeds.
+Any failure raises GatherError. gather_news() tries ChatGPT first and, when its quota/billing is exhausted or
+it fails, falls back to Gemini (Google Search grounding); main.py falls back to the RSS feeds after that.
 """
+import gc
 import hashlib
 import json
 import re
@@ -18,6 +20,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
+from ..ai import llm
 from ..utils import env, log
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -77,6 +80,7 @@ def _call_openai(cfg: dict, prompt: str) -> dict:
                 continue
             if r.status_code in (429, 500, 502, 503, 504):
                 if "insufficient_quota" in r.text:
+                    llm.park_provider("openai")          # later steps skip OpenAI instead of failing again
                     raise GatherError(f"OpenAI quota/billing exhausted: {r.text[:200]}")
                 last = f"{model}: HTTP {r.status_code}"
                 log.warning("ChatGPT gather %s: HTTP %s (attempt %d/2)", model, r.status_code, attempt + 1)
@@ -177,17 +181,11 @@ def _too_old(published: str, max_days: int) -> bool:
 
 
 # ---------------------------------------------------------------- public
-def gather_with_chatgpt(cfg: dict, state: dict, exclude_urls=()) -> list[dict]:
+# ---------------------------------------------------------------- shared: open links, build stories
+def _build_stories(items: list[dict], allowed: set[str], cfg: dict, state: dict, exclude_urls=()) -> list[dict]:
     news = cfg.get("news", {})
-    if not env("OPENAI_API_KEY", required=False):
-        raise GatherError("OPENAI_API_KEY not set")
     want = int(news.get("max_stories", 7))
     pool = int(news.get("gpt_candidates", want * 2))
-    resp = _call_openai(cfg, _prompt(pool))
-    text, allowed = _extract(resp)
-    items = _parse_items(text)
-    log.info("ChatGPT returned %d candidate stories (%d URLs retrieved by search)", len(items), len(allowed))
-
     seen = {_canon(u) for u in list(state.get("urls", [])) + list(exclude_urls)}
     kev = None
     stories, used = [], set()
@@ -230,5 +228,120 @@ def gather_with_chatgpt(cfg: dict, state: dict, exclude_urls=()) -> list[dict]:
             break
     if not stories:
         raise GatherError("no usable stories after opening links")
+    return stories
+
+
+# ---------------------------------------------------------------- ChatGPT (primary)
+def gather_with_chatgpt(cfg: dict, state: dict, exclude_urls=()) -> list[dict]:
+    news = cfg.get("news", {})
+    if not env("OPENAI_API_KEY", required=False):
+        raise GatherError("OPENAI_API_KEY not set")
+    want = int(news.get("max_stories", 7))
+    pool = int(news.get("gpt_candidates", want * 2))
+    resp = _call_openai(cfg, _prompt(pool))
+    text, allowed = _extract(resp)
+    items = _parse_items(text)
+    del resp, text                                   # raw API payload is no longer needed
+    log.info("ChatGPT returned %d candidate stories (%d URLs retrieved by search)", len(items), len(allowed))
+    stories = _build_stories(items, allowed, cfg, state, exclude_urls)
     log.info("ChatGPT gather: %d stories ready (links opened, text extracted)", len(stories))
     return stories
+
+
+# ---------------------------------------------------------------- Gemini (backup)
+def _call_gemini(cfg: dict, prompt: str) -> dict:
+    """Gemini with Google Search grounding. Tries the configured models in order and skips any that are
+    cooling down or out of daily quota."""
+    llm_cfg = cfg.get("llm", {})
+    news = cfg.get("news", {})
+    models = list(news.get("gemini_search_models") or [llm_cfg.get("model")] + list(llm_cfg.get("fallback_models") or []))
+    models = [m for m in models if m]
+    timeout = float(news.get("gpt_timeout_seconds", 150))
+    last = None
+    for model in models:
+        if llm._cooling("gemini", model):
+            last = f"{model}: cooling down"
+            continue
+        body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "tools": [{"google_search": {}}],
+                "generationConfig": {"temperature": 0.2, "maxOutputTokens": llm._max_tokens("gemini")}}
+        for attempt in range(2):
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    headers={"x-goog-api-key": env("GEMINI_API_KEY"), "Content-Type": "application/json"},
+                    json=body, timeout=timeout)
+            except (requests.Timeout, requests.ConnectionError) as ex:
+                last = f"{model}: {type(ex).__name__}"
+                log.warning("Gemini gather %s: %s (attempt %d/2)", model, last, attempt + 1)
+                time.sleep(5)
+                continue
+            if r.status_code == 429:
+                wait, daily = llm._gemini_429(r)
+                last = f"{model}: HTTP 429{' (daily quota)' if daily else ''}"
+                if daily:
+                    llm._cooldown[("gemini", model)] = time.time() + llm.LONG_COOLDOWN
+                    log.warning("Gemini gather %s: daily quota exhausted, trying next model", model)
+                    break
+                time.sleep(min(wait or 10, 60))
+                continue
+            if r.status_code in (500, 502, 503, 504):
+                last = f"{model}: HTTP {r.status_code}"
+                log.warning("Gemini gather %s: HTTP %s (attempt %d/2)", model, r.status_code, attempt + 1)
+                time.sleep(10)
+                continue
+            if r.status_code in (400, 401, 403, 404):
+                last = f"{model}: HTTP {r.status_code} {r.text[:250]}"
+                log.warning("Gemini gather unusable model/key: %s", last)
+                break
+            if not r.ok:
+                raise GatherError(f"Gemini HTTP {r.status_code}: {r.text[:300]}")
+            llm.USAGE["gemini"] += 1
+            llm._track("gemini", model, "success")
+            log.info("Gemini gather used model %s", model)
+            return r.json()
+    raise GatherError(f"Gemini web search failed: {last}")
+
+
+def gather_with_gemini(cfg: dict, state: dict, exclude_urls=()) -> list[dict]:
+    news = cfg.get("news", {})
+    if not env("GEMINI_API_KEY", required=False):
+        raise GatherError("GEMINI_API_KEY not set")
+    want = int(news.get("max_stories", 7))
+    pool = int(news.get("gpt_candidates", want * 2))
+    resp = _call_gemini(cfg, _prompt(pool))
+    cands = resp.get("candidates") or []
+    if not cands or "content" not in cands[0]:
+        raise GatherError(f"Gemini returned no content: {str(resp)[:200]}")
+    text = "".join(p.get("text", "") for p in cands[0]["content"].get("parts", []))
+    items = _parse_items(text)
+    del resp, text
+    log.info("Gemini returned %d candidate stories", len(items))
+    # Gemini's grounding links are redirect URLs, so there is no citation allow-list to compare with. Instead
+    # every article URL must actually open and yield real article text (see _build_stories), which drops
+    # invented links.
+    stories = _build_stories(items, set(), cfg, state, exclude_urls)
+    log.info("Gemini gather: %d stories ready (links opened, text extracted)", len(stories))
+    return stories
+
+
+# ---------------------------------------------------------------- public
+def gather_news(cfg: dict, state: dict, exclude_urls=()) -> list[dict]:
+    """ChatGPT first; if its quota is used up (or it fails) Gemini takes over. Raises GatherError only when
+    both fail, and main.py then uses the RSS feeds."""
+    order = list((cfg.get("news") or {}).get("gather_order") or ["chatgpt", "gemini"])
+    funcs = {"chatgpt": gather_with_chatgpt, "gemini": gather_with_gemini}
+    errors = []
+    try:
+        for name in order:
+            fn = funcs.get(name)
+            if fn is None:
+                continue
+            try:
+                return fn(cfg, state, exclude_urls)
+            except Exception as ex:                   # any failure -> try the next gatherer
+                errors.append(f"{name}: {str(ex)[:200]}")
+                log.warning("%s gathering failed (%s); trying next gatherer", name, str(ex)[:200])
+        raise GatherError("; ".join(errors) or "no gatherer configured")
+    finally:
+        gc.collect()                                  # release the raw API payloads once gathering is done

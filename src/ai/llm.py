@@ -66,8 +66,24 @@ def _timeout() -> float:
     return float(settings()["llm"].get("request_timeout_seconds", 60))
 
 
+def _max_tokens(provider: str = "") -> int:
+    """Output-token cap per call. An uncapped request (131072) is what made OpenRouter answer 402 on a small
+    balance. Gemini counts its 'thinking' tokens against the cap, so it gets a larger default."""
+    cfg = settings()["llm"]
+    if provider == "gemini":
+        return int(cfg.get("gemini_max_output_tokens", 8192))
+    return int(cfg.get("max_output_tokens", 4096))
+
+
 def _cooling(provider: str, model: str) -> bool:
-    return _cooldown.get((provider, model), 0.0) > time.time()
+    now = time.time()
+    return _cooldown.get((provider, model), 0.0) > now or _cooldown.get((provider, "*"), 0.0) > now
+
+
+def park_provider(provider: str, seconds: float = LONG_COOLDOWN) -> None:
+    """Mark every model of a provider as unavailable for the rest of the run (e.g. the gather step found the
+    OpenAI quota exhausted), so later calls skip it instantly instead of failing again."""
+    _cooldown[(provider, "*")] = time.time() + seconds
 
 
 def _retry_after(r: requests.Response) -> float:
@@ -100,7 +116,7 @@ def _gemini_429(r: requests.Response) -> tuple[float, bool]:
 def _gemini(prompt, system, json_mode, temperature, model) -> str:
     body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": temperature},
+        "generationConfig": {"temperature": temperature, "maxOutputTokens": _max_tokens("gemini")},
     }
     if system:
         body["systemInstruction"] = {"parts": [{"text": system}]}
@@ -135,7 +151,8 @@ def _openrouter(prompt, system, json_mode, temperature, model) -> str:
     r = requests.post(cfg.get("openrouter_url", "https://openrouter.ai/api/v1/chat/completions"),
                       headers={"Authorization": f"Bearer {env('OPENROUTER_API_KEY')}",
                                "X-Title": "Cyber News Digest"},
-                      json={"model": model, "messages": msgs, "temperature": temperature}, timeout=_timeout())
+                      json={"model": model, "messages": msgs, "temperature": temperature,
+                            "max_tokens": _max_tokens("openrouter")}, timeout=_timeout())
     if r.status_code in (429, 500, 502, 503, 504):
         raise _Retryable(f"OpenRouter retryable {r.status_code}: {r.text[:200]}", _retry_after(r))
     if r.status_code in (400, 401, 402, 403, 404):    # 402 = out of credits
@@ -159,7 +176,8 @@ def _perplexity(prompt, system, json_mode, temperature, model) -> str:
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
     r = requests.post(url, headers={"Authorization": f"Bearer {env('PERPLEXITY_API_KEY')}",
                                     "Content-Type": "application/json"},
-                      json={"model": model, "messages": msgs, "temperature": temperature}, timeout=_timeout())
+                      json={"model": model, "messages": msgs, "temperature": temperature,
+                            "max_tokens": _max_tokens("perplexity")}, timeout=_timeout())
     if r.status_code in (429, 500, 502, 503, 504):
         raise _Retryable(f"Perplexity retryable {r.status_code}: {r.text[:200]}", _retry_after(r))
     if r.status_code in (401, 403, 404):
@@ -175,7 +193,7 @@ _openai_ok_models: list[str] | None = None
 
 def _openai(prompt, system, json_mode, temperature, model) -> str:
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
-    body = {"model": model, "messages": msgs}
+    body = {"model": model, "messages": msgs, "max_completion_tokens": _max_tokens("openai")}
     if temperature is not None and not re.match(r"(o\d|gpt-5)", model):   # reasoning models reject temperature
         body["temperature"] = temperature
     if json_mode:
@@ -183,6 +201,7 @@ def _openai(prompt, system, json_mode, temperature, model) -> str:
     r = requests.post(settings()["llm"].get("openai_url", "https://api.openai.com/v1/chat/completions"),
                       headers={"Authorization": f"Bearer {env('OPENAI_API_KEY')}"}, json=body, timeout=_timeout())
     if r.status_code == 429 and "insufficient_quota" in r.text:
+        park_provider("openai")                       # no credits: every OpenAI model is dead for this run
         raise _Fatal(f"OpenAI quota/billing exhausted: {r.text[:200]}")
     if r.status_code in (429, 500, 502, 503, 504):
         raise _Retryable(f"OpenAI retryable {r.status_code}: {r.text[:200]}", _retry_after(r))

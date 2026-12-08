@@ -1,0 +1,2 @@
+timestamp_ist,date_ist,provider,model,status,input_tokens,output_tokens,total_tokens,estimated_cost_usd,error
+2026-12-08T06:10:42+05:30,2026-12-08,gemini,gem-a,success,0,0,0,,

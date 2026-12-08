@@ -1,0 +1,28 @@
+{
+  "date_ist": "2026-12-08",
+  "requests": [
+    {
+      "timestamp_ist": "2026-12-08T06:10:42+05:30",
+      "date_ist": "2026-12-08",
+      "provider": "gemini",
+      "model": "gem-a",
+      "status": "success",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0,
+      "estimated_cost_usd": null,
+      "error": ""
+    }
+  ],
+  "totals": {
+    "gemini": {
+      "requests": 1,
+      "successes": 1,
+      "failures": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0,
+      "estimated_cost_usd": 0.0
+    }
+  }
+}

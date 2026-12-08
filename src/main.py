@@ -11,7 +11,7 @@ from .ai.scripts import StoryRejected
 from .ai import llm
 from .audio import tts
 from .news.fetch import get_followup_candidates, get_top_stories
-from .news.gpt_gather import gather_with_chatgpt
+from .news.gpt_gather import gather_news
 from .news.sheet import SheetStore
 from .ai import review
 from .utils import ROOT, load_state, log, media_duration, now_ist, save_state, settings, setup_logging
@@ -141,9 +141,9 @@ def main() -> int:
         candidates = []
         if cfg["news"].get("gatherer", "chatgpt") == "chatgpt":
             try:
-                candidates = gather_with_chatgpt(cfg, state, exclude_urls=followup_urls)
+                candidates = gather_news(cfg, state, exclude_urls=followup_urls)   # ChatGPT, then Gemini
             except Exception as ex:
-                log.warning("ChatGPT gathering failed (%s); using RSS feeds instead", str(ex)[:300])
+                log.warning("ChatGPT and Gemini gathering both failed (%s); using RSS feeds instead", str(ex)[:300])
         rss = get_top_stories(cfg, state, exclude_urls=followup_urls) \
             if len(candidates) < cfg["news"]["max_stories"] * 2 else []
         have = {c["url"] for c in candidates}
