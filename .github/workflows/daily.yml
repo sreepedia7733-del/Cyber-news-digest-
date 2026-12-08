@@ -9,6 +9,14 @@ on:
         description: "Build everything but do NOT upload"
         type: boolean
         default: true
+      restart:
+        description: "Ignore today's saved progress and start again from news gathering"
+        type: boolean
+        default: false
+      from_phase:
+        description: "Redo this phase and everything after it (gather, validate, summarize, content, video, publish); leave empty to resume"
+        type: string
+        default: ""
 
 permissions:
   contents: write              # lets the job commit state/published.json (also keeps the repo 'active')
@@ -55,13 +63,36 @@ jobs:
           pip install -r requirements.txt
           playwright install --with-deps chromium
 
+      - name: Today's date (IST)
+        id: day
+        run: echo "d=$(TZ=Asia/Kolkata date +%F)" >> "$GITHUB_OUTPUT"
+
+      # Resume support: progress of earlier attempts today (phase checkpoints, narration audio, rendered clips,
+      # MP4) is restored here, so re-running a failed job continues from the phase that failed.
+      - name: Restore today's saved progress
+        uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: digest-progress-${{ steps.day.outputs.d }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            digest-progress-${{ steps.day.outputs.d }}-
+
       - name: Build and publish
         run: |
           ARGS=""
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+            if [ "${{ inputs.restart }}" = "true" ]; then ARGS="$ARGS --restart"; fi
+            if [ -n "${{ inputs.from_phase }}" ]; then ARGS="$ARGS --from-phase ${{ inputs.from_phase }}"; fi
           fi
           python -m src.main $ARGS
+
+      - name: Save today's progress
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: out
+          key: digest-progress-${{ steps.day.outputs.d }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload artifacts (logs, scripts, MP4s) - kept 7 days
         if: always()

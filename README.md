@@ -69,3 +69,19 @@ Notes:
 - If a run fails, the Gmail alert includes the traceback and `run.log`.
 - Failures also appear in Cloud Logging and in the Cloud Run Jobs execution list.
 - If the job runs out of memory, raise `--memory` (for example 12Gi) in `deploy/setup_gcp.sh`.
+
+## Phases and re-running a failed job
+
+The pipeline runs in six phases and saves a checkpoint after each one (`out/<date>/checkpoints/`):
+
+1. **gather** - news gathering (ChatGPT, then Gemini if ChatGPT's quota is used up, then RSS)
+2. **validate** - news validation & verification (follow-up triage, per-story review, duplicate check)
+3. **summarize** - one fact-checked summary per story (saved story by story)
+4. **content** - scene script, narration audio (saved scene by scene), subtitles, title/description/tags
+5. **video** - video creation (rendered scenes are reused), quality gate
+6. **publish** - YouTube upload, dedupe state, sheet, report
+
+If a run fails, run the same job again: finished phases are loaded from their checkpoints and the pipeline resumes
+at the failed phase. An already-uploaded video is never uploaded twice. In GitHub Actions the progress is kept
+between runs with the Actions cache (per IST day). Options: `--restart` (start over), `--from-phase PHASE` (redo
+that phase and everything after it); both are also inputs of the manual workflow run.

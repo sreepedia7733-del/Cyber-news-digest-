@@ -192,7 +192,8 @@ def build_scenes(lang: str, stories: list[dict], d) -> list[dict]:
              "The script for this video was prepared with AI assistance, and every story's sources are listed "
              "in the description.")
     outro = ("That's everything for today. Patch promptly, turn on multi-factor authentication, and be careful "
-             "with unexpected links and attachments. See you tomorrow.")
+             "with unexpected links and attachments. If this digest helped you, please like, share and subscribe "
+             "to the channel to stay updated on cybersecurity news. See you tomorrow.")
     scenes = [{"kind": "intro", "title": "Today's top stories", "bullets": heads[:7], "narration": intro,
                "story_idx": None, "severity": None, "source": None}]
     for i, story in enumerate(stories):
@@ -201,6 +202,7 @@ def build_scenes(lang: str, stories: list[dict], d) -> list[dict]:
             scenes.append({**scene, "headline": seg["headline"], "story_idx": i, "severity": seg["severity"],
                            "source": f'{story["source"]} · {story["published_label"]}'})
     scenes.append({"kind": "outro", "title": "Stay safe today", "bullets": [
-        "Patch promptly", "Enable MFA", "Verify before you click"], "narration": outro,
+        "Patch promptly", "Enable MFA", "Verify before you click",
+        "Like, share & subscribe for daily cyber news"], "narration": outro,
         "story_idx": None, "severity": None, "source": None})
     return scenes

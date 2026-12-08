@@ -60,7 +60,12 @@ def _fmt(items, with_date=False) -> str:
                      f'{(i.get("summary") or "")[:300]}' for i in items) or "(none)"
 
 
-def review_candidates(candidates: list[dict], previous: list[dict], cfg: dict, sheet, today: str) -> list[dict]:
+def review_candidates(candidates: list[dict], previous: list[dict], cfg: dict, sheet, today: str,
+                      cache: dict | None = None) -> list[dict]:
+    """`cache` (optional, mutated in place) maps story id -> verification verdict, plus "_compare" for the
+    duplicate/update check. Verdicts already in it are reused instead of asked for again, so a re-run after a
+    failure only reviews what is still missing."""
+    cache = cache if cache is not None else {}
     max_review = int(cfg.get("news", {}).get("review_max", 16))
     rows: dict[str, dict] = {}          # story_id -> sheet fields
     logs: list[tuple[str, str]] = []
@@ -74,9 +79,12 @@ def review_candidates(candidates: list[dict], previous: list[dict], cfg: dict, s
             unreviewed.append(s)
             continue
         try:
-            v = generate_json(VERIFY_PROMPT.format(
-                title=s["title"], source=s["source"], published=s["published_label"], url=s["url"],
-                text=s["text"][:5000]), SYSTEM, temperature=0.0, role="review")
+            v = cache.get(s["id"])
+            if v is None:
+                v = generate_json(VERIFY_PROMPT.format(
+                    title=s["title"], source=s["source"], published=s["published_label"], url=s["url"],
+                    text=s["text"][:5000]), SYSTEM, temperature=0.0, role="review")
+                cache[s["id"]] = v
         except LLMUnavailable as ex:
             log.error("Review: LLM unavailable, passing the remaining stories on unreviewed: %s", str(ex)[:200])
             llm_down = True
@@ -107,8 +115,11 @@ def review_candidates(candidates: list[dict], previous: list[dict], cfg: dict, s
     if verified:
         today_items = [{"id": s["id"], "title": s["title"], "summary": s["review_summary"]} for s in verified]
         try:
-            c = generate_json(COMPARE_PROMPT.format(today=_fmt(today_items), previous=_fmt(previous[:60], True)),
-                              SYSTEM, temperature=0.0, role="review")
+            c = cache.get("_compare")
+            if c is None:
+                c = generate_json(COMPARE_PROMPT.format(today=_fmt(today_items), previous=_fmt(previous[:60], True)),
+                                  SYSTEM, temperature=0.0, role="review")
+                cache["_compare"] = c
         except Exception as ex:
             log.warning("Review comparison failed (%s); treating all verified stories as new", str(ex)[:150])
             c = {}

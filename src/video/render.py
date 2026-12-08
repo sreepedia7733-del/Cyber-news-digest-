@@ -8,6 +8,11 @@ from .scenes import scene_html, thumbnail_html
 
 def _scene_clip(page, scene, lang, date_label, audio, dur, wd: Path, idx: int, cfg: dict) -> Path:
     v = cfg["video"]
+    existing = wd / f"clip_{idx:03d}.mp4"
+    if existing.exists() and existing.stat().st_size > 10_000 and not (wd / f"clip_{idx:03d}.partial").exists():
+        log.info("[%s] scene %d: reusing clip from an earlier run", lang, idx + 1)
+        return existing
+    (wd / f"clip_{idx:03d}.partial").touch()          # marks a clip that is still being written
     frames = wd / f"frames_{idx:03d}"
     frames.mkdir(exist_ok=True)
     page.set_content(scene_html(scene, lang, date_label), wait_until="load")
@@ -26,6 +31,7 @@ def _scene_clip(page, scene, lang, date_label, audio, dur, wd: Path, idx: int, c
          "-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
          "-c:a", "aac", "-ac", "2", "-b:a", "160k", str(clip)])
     shutil.rmtree(frames, ignore_errors=True)  # keep runner disk small
+    (wd / f"clip_{idx:03d}.partial").unlink(missing_ok=True)
     return clip
 
 
