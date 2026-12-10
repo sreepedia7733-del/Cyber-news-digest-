@@ -11,6 +11,7 @@ from .ai.scripts import StoryRejected
 from .ai import llm
 from .audio import tts
 from .news.fetch import get_followup_candidates, get_top_stories
+from .news.gemini_gather import gather_with_gemini
 from .news.gpt_gather import gather_with_chatgpt
 from .news.sheet import SheetStore
 from .ai import review
@@ -48,12 +49,15 @@ def build_language(lang, stories, d, out_dir: Path, cfg, args, state_urls):
     # ---- quality gate ----
     q = cfg["quality"]
     problems = []
-    if not mp4.exists() or mp4.stat().st_size < 5_000_000:
+    # A day with few stories makes a shorter, smaller video: scale the lower limits by story count.
+    min_bytes = min(5_000_000, 1_500_000 * len(stories))
+    lo_min = min(q["min_minutes"], q.get("min_minutes_per_story", 1.5) * len(stories))
+    if not mp4.exists() or mp4.stat().st_size < min_bytes:
         problems.append("MP4 missing or suspiciously small")
     else:
         vid_min = media_duration(mp4) / 60
-        if not q["min_minutes"] <= vid_min <= q["max_minutes"]:
-            problems.append(f"duration {vid_min:.1f} min outside {q['min_minutes']}-{q['max_minutes']} min")
+        if not lo_min <= vid_min <= q["max_minutes"]:
+            problems.append(f"duration {vid_min:.1f} min outside {lo_min:g}-{q['max_minutes']} min")
     # first scene of each story = offsets of scenes whose story_idx changes
     story_offsets, seen = [], set()
     for sc, off in zip(scenes, offsets):
@@ -139,15 +143,22 @@ def main() -> int:
         # Give priority to follow-ups, but preserve slots for genuinely new stories.
         followups = followups[:cfg["news"]["max_stories"]]
         candidates = []
-        if cfg["news"].get("gatherer", "chatgpt") == "chatgpt":
+        # Web-search gatherers are tried in order until one returns stories; RSS feeds always top up.
+        gatherers = cfg["news"].get("gatherers") or [cfg["news"].get("gatherer", "gemini")]
+        gather_fns = {"gemini": gather_with_gemini, "chatgpt": gather_with_chatgpt}
+        for name in gatherers:
+            if candidates:
+                break
+            if name not in gather_fns:       # "rss" = feeds only
+                continue
             try:
-                candidates = gather_with_chatgpt(cfg, state, exclude_urls=followup_urls)
+                candidates = gather_fns[name](cfg, state, exclude_urls=followup_urls)
             except Exception as ex:
-                log.warning("ChatGPT gathering failed (%s); using RSS feeds instead", str(ex)[:300])
+                log.warning("%s gathering failed (%s); trying the next source", name, str(ex)[:300])
         rss = get_top_stories(cfg, state, exclude_urls=followup_urls) \
             if len(candidates) < cfg["news"]["max_stories"] * 2 else []
         have = {c["url"] for c in candidates}
-        candidates += [s for s in rss if s["url"] not in have]    # RSS tops up if ChatGPT returned too few
+        candidates += [s for s in rss if s["url"] not in have]    # RSS tops up if the search gatherer returned too few
 
         # ---- Stage 1 done: save everything that was gathered to the Google Sheet (before any review)
         today = d.isoformat()

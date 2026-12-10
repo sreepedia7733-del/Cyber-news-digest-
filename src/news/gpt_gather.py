@@ -177,17 +177,12 @@ def _too_old(published: str, max_days: int) -> bool:
 
 
 # ---------------------------------------------------------------- public
-def gather_with_chatgpt(cfg: dict, state: dict, exclude_urls=()) -> list[dict]:
+def build_stories(items: list[dict], allowed: set[str], cfg: dict, state: dict, exclude_urls, pool: int,
+                  label: str = "Gatherer") -> list[dict]:
+    """Open every candidate link, extract the article text and return stories in the pipeline's dict shape.
+    Shared by the ChatGPT and Gemini gatherers. `allowed` = canonical URLs the search tool really retrieved
+    (empty set = skip that check; unreachable or too-short pages are still dropped)."""
     news = cfg.get("news", {})
-    if not env("OPENAI_API_KEY", required=False):
-        raise GatherError("OPENAI_API_KEY not set")
-    want = int(news.get("max_stories", 7))
-    pool = int(news.get("gpt_candidates", want * 2))
-    resp = _call_openai(cfg, _prompt(pool))
-    text, allowed = _extract(resp)
-    items = _parse_items(text)
-    log.info("ChatGPT returned %d candidate stories (%d URLs retrieved by search)", len(items), len(allowed))
-
     seen = {_canon(u) for u in list(state.get("urls", [])) + list(exclude_urls)}
     kev = None
     stories, used = [], set()
@@ -230,5 +225,18 @@ def gather_with_chatgpt(cfg: dict, state: dict, exclude_urls=()) -> list[dict]:
             break
     if not stories:
         raise GatherError("no usable stories after opening links")
-    log.info("ChatGPT gather: %d stories ready (links opened, text extracted)", len(stories))
+    log.info("%s gather: %d stories ready (links opened, text extracted)", label, len(stories))
     return stories
+
+
+def gather_with_chatgpt(cfg: dict, state: dict, exclude_urls=()) -> list[dict]:
+    news = cfg.get("news", {})
+    if not env("OPENAI_API_KEY", required=False):
+        raise GatherError("OPENAI_API_KEY not set")
+    want = int(news.get("max_stories", 7))
+    pool = int(news.get("gpt_candidates", want * 2))
+    resp = _call_openai(cfg, _prompt(pool))
+    text, allowed = _extract(resp)
+    items = _parse_items(text)
+    log.info("ChatGPT returned %d candidate stories (%d URLs retrieved by search)", len(items), len(allowed))
+    return build_stories(items, allowed, cfg, state, exclude_urls, pool, "ChatGPT")

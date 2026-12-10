@@ -8,11 +8,12 @@ Results are written to the Google Sheet. Returns the verified stories (best firs
 writes the summaries/scripts (ai/scripts.py).
 Review failures are never fatal: an unreviewed story is passed on and still faces the script fact-check.
 """
-from ..utils import log
+from ..utils import load_prompt, log
 from .llm import LLMUnavailable, generate_json
 
-SYSTEM = ("You are a careful cybersecurity news editor. Judge ONLY from the text supplied. "
-          "Never use outside knowledge to decide that something is true.")
+# The verification skill lives in prompts/verify.md; the fallback keeps the pipeline working without it.
+SYSTEM = load_prompt("verify", "You are a careful cybersecurity news editor. Judge ONLY from the text supplied. "
+                               "Never use outside knowledge to decide that something is true.")
 
 VERIFY_PROMPT = """Review one gathered news story.
 
@@ -33,18 +34,18 @@ Decide:
 
 Return JSON: {{"verified": true|false, "importance": 1-10, "summary": "...", "reason": "<=25 words"}}"""
 
-COMPARE_PROMPT = """Compare today's verified cybersecurity stories with each other and with previously covered stories.
+COMPARE_PROMPT = """Compare today's verified cybersecurity stories with each other and with previously published stories.
 
 TODAY'S STORIES:
 {today}
 
-PREVIOUSLY COVERED (last 30 days):
+PREVIOUSLY PUBLISHED (stories that already appeared in a video in the last 30 days):
 {previous}
 
 Rules:
 - duplicates: stories in TODAY'S list that report the same event; keep the best one, drop the others.
-- already_covered: a TODAY'S story about an event already in PREVIOUSLY COVERED that adds nothing new.
-- updates: a TODAY'S story about an event in PREVIOUSLY COVERED that has a concrete new development
+- already_covered: a TODAY'S story about an event already in PREVIOUSLY PUBLISHED that adds nothing new.
+- updates: a TODAY'S story about an event in PREVIOUSLY PUBLISHED that has a concrete new development
   (patch released, new exploitation, confirmed impact, attribution, arrests, restoration). update_summary:
   at most 40 words, only what is new, using only that story's summary. Do not infer.
 - Only use ids that appear in the lists above. When unsure, leave a story out of all three lists (it stays new).

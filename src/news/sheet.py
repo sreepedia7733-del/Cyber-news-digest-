@@ -119,11 +119,13 @@ class SheetStore:
 
     # ------------------------------------------------------------ previous news
     def read_recent(self, days: int = 30) -> list[dict]:
-        """Stories verified or used within the last `days` days, newest first."""
+        """Stories PUBLISHED (status 'used', i.e. they made a video) within the last `days` days, newest first.
+        Verified-but-unpublished rows are deliberately excluded: after a failed run those stories must still be
+        eligible, not dropped as 'already covered'."""
         cutoff = (date.today() - timedelta(days=days)).isoformat()
         out = []
         for r in reversed(self._load(force=True)):
-            if r[COL["date"]] >= cutoff and r[COL["status"]] in ("verified", "update", "used"):
+            if r[COL["date"]] >= cutoff and r[COL["status"]] == "used":
                 out.append({"id": r[COL["story_id"]], "title": r[COL["title"]], "url": r[COL["url"]],
                             "date": r[COL["date"]], "summary": r[COL["summary"]] or r[COL["title"]]})
         return out

@@ -7,11 +7,13 @@ news:
   window_hours_monday: 36
   candidates: 14        # stories fetched in full + enriched before final ranking
   max_stories: 7
-  min_stories: 5
+  min_stories: 1              # even one verified story is enough to make a video
   max_article_chars: 6000
   followup_days: 30
   followup_window_hours: 36   # catches feed entries updated since the previous daily run
-  gatherer: chatgpt           # chatgpt = OpenAI web search finds the stories (RSS tops up); rss = feeds only
+  gatherers: [gemini, chatgpt]   # tried in order until one returns stories; RSS feeds always top up. [rss] = feeds only
+  # gemini_search_models: [gemini-3.6-flash]   # optional; default = llm.model + llm.fallback_models
+  gemini_timeout_seconds: 120
   gpt_search_models: [gpt-6.2-astra]   # a web-search capable model your OpenAI key can use
   gpt_candidates: 14          # stories ChatGPT is asked for
   max_age_days: 3
@@ -53,6 +55,7 @@ video:
 quality:
   min_minutes: 14
   max_minutes: 21
+  min_minutes_per_story: 1.5   # lower duration limit = min(min_minutes, this x number of stories)
 
 youtube:
   category_id: "28"                # Science & Technology

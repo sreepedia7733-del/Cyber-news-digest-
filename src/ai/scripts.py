@@ -11,12 +11,14 @@ Changes vs the previous version
 import json
 import re
 
-from ..utils import log
+from ..utils import load_prompt, log
 from .llm import LLMUnavailable, generate_json
 
-SYSTEM = ("You are a careful cybersecurity news writer for a daily YouTube explainer. "
-          "Use ONLY facts present in the supplied source text. Never invent CVE IDs, numbers, names, dates or "
-          "attribution. If something is unknown, leave it out. Paraphrase fully; never copy sentences.")
+# The presentation / video-writing skill lives in prompts/presentation.md; the fallback keeps the old behaviour.
+SYSTEM = load_prompt("presentation",
+                     "You are a careful cybersecurity news writer for a daily YouTube explainer. "
+                     "Use ONLY facts present in the supplied source text. Never invent CVE IDs, numbers, names, dates "
+                     "or attribution. If something is unknown, leave it out. Paraphrase fully; never copy sentences.")
 
 SCENE_KINDS = ["what_happened", "who_is_affected", "why_it_matters", "what_to_do"]
 
@@ -188,12 +190,14 @@ def build_scenes(lang: str, stories: list[dict], d) -> list[dict]:
     """Flatten verified English stories into an ordered scene list."""
     dl, n = date_label("en", d), len(stories)
     heads = [s["en"]["headline"] for s in stories]
-    intro = (f"Welcome to the Daily Cybersecurity Digest for {dl}. Here are today's {n} most important stories. "
+    top = "Here is today's top story." if n == 1 else f"Here are today's {n} most important stories."
+    intro = (f"Welcome to the Daily Cybersecurity Digest for {dl}. {top} "
              "The script for this video was prepared with AI assistance, and every story's sources are listed "
              "in the description.")
     outro = ("That's everything for today. Patch promptly, turn on multi-factor authentication, and be careful "
              "with unexpected links and attachments. See you tomorrow.")
-    scenes = [{"kind": "intro", "title": "Today's top stories", "bullets": heads[:7], "narration": intro,
+    scenes = [{"kind": "intro", "title": "Today's top story" if n == 1 else "Today's top stories",
+               "bullets": heads[:7], "narration": intro,
                "story_idx": None, "severity": None, "source": None}]
     for i, story in enumerate(stories):
         seg = story["en"]

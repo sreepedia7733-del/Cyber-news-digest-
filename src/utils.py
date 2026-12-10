@@ -22,6 +22,15 @@ def settings() -> dict:
     return load_yaml("config/settings.yaml")
 
 
+def load_prompt(name: str, default: str = "") -> str:
+    """Text of prompts/<name>.md (the pipeline's 'skills'); `default` if the file is missing or empty."""
+    try:
+        text = (ROOT / "prompts" / f"{name}.md").read_text(encoding="utf-8").strip()
+    except OSError:
+        return default
+    return text or default
+
+
 def now_ist() -> datetime:
     return datetime.now(IST)
 

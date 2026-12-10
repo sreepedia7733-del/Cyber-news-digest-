@@ -32,6 +32,15 @@ Actions -> *Daily Cybersecurity Digest* -> **Run workflow** with `dry_run = true
 Repeat 3-5 days. Then run once with `dry_run = false`, confirm the private video shows the scheduled time in
 YouTube Studio, then leave the cron on.
 
+## Skills (prompt files in `prompts/`)
+Edit these to change how each step behaves; no code change needed.
+- `prompts/gather.md` - *Cybersecurity News Intelligence Expert*: Gemini + Google Search finds the news
+  (`news.gatherers` in `config/settings.yaml`: `[gemini, chatgpt]`, RSS feeds always top up). Needs `GEMINI_API_KEY`.
+- `prompts/verify.md` - Gemini reviews each story: verified?, new / update to earlier news / already known?, published?
+  Only stories that really appeared in a video (sheet status `used`) count as published/known.
+- `prompts/presentation.md` - Gemini writes the slides and narration for the video.
+Gathered stories and every review verdict are saved to the Google Sheet (`GOOGLE_SHEETS_CREDENTIALS`, `SHEET_ID`).
+
 ## Behaviour and safeguards
 - New stories are deduplicated against published URLs/CVEs. Previously published stories are monitored for 30 days;
   recent related feed items are matched by URL, shared CVE or strong title similarity, then Gemini screens for a
@@ -39,7 +48,7 @@ YouTube Studio, then leave the cron on.
   included in the next day's digest; previous YouTube videos are never edited.
 - Follow-up monitoring is limited by the configured RSS feeds and their update metadata. A missing RSS update or
   a story reported with no recognizable URL/CVE/title overlap may not be detected.
-- Story rejected (fail closed) if the LLM fact-check fails, a CVE ID is not found in NVD/source. If fewer than `min_stories` pass, no video is made and the workflow failure email is sent.
+- Story rejected (fail closed) if the LLM fact-check fails, a CVE ID is not found in NVD/source. If fewer than `min_stories` pass (default **1**), no video is made and the workflow failure email is sent. One verified story is enough for a (shorter) video; the quality-gate duration limit scales with the story count.
 - Gmail daily reports are sent after successful pipeline completion. GitHub Actions sends a failure email for failed
   runs, including validation, rendering and YouTube upload failures. Configure Gmail with a Google App Password.
 - Quality gate: if duration/size checks fail, the video uploads **private and unscheduled** and you are alerted.
