@@ -78,12 +78,14 @@ jobs:
             out/**/*/thumb.png
           retention-days: 7
 
-      - name: Commit state (dedupe memory + keep-alive)
-        if: success()
+      # always(): also after a failed/timed-out run, so the stories already verified today are kept for the retry
+      # (state/story_cache.json holds verdicts and finished scripts only, one day at a time).
+      - name: Commit state (dedupe memory, retry cache, keep-alive)
+        if: always()
         run: |
           git config user.name "digest-bot"
           git config user.email "digest-bot@users.noreply.github.com"
-          git add state/published.json
+          git add state/
           git diff --cached --quiet || git commit -m "chore: update published state [skip ci]"
           git push
 

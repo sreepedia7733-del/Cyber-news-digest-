@@ -16,6 +16,8 @@ news:
   gpt_candidates: 14          # stories ChatGPT is asked for
   max_age_days: 3
   review_max: 16              # stories Gemini reviews per run
+  allow_unreviewed: true      # true: a story the review could not reach (LLM down) still goes to the script
+                              #   fact-check; false: such stories are held back until a retry has reviewed them
 
 llm:
   model: gemini-3.6-flash          # check current free-tier model names in Google AI Studio

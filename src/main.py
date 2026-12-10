@@ -14,6 +14,7 @@ from .news.fetch import get_followup_candidates, get_top_stories
 from .news.gpt_gather import gather_with_chatgpt
 from .news.sheet import SheetStore
 from .ai import review
+from .story_cache import StoryCache, text_hash
 from .utils import ROOT, load_state, log, media_duration, now_ist, save_state, settings, setup_logging
 from .video.render import render_video
 from .youtube import metadata, upload
@@ -95,6 +96,8 @@ def main() -> int:
     setup_logging(out_dir / "run.log")
     langs = ["en"]
     state = load_state()
+    today = d.isoformat()
+    cache = StoryCache(today)     # verdicts + fact-checked scripts already done today survive a retry
 
     try:
         # First look for developments to stories published during the previous 30 days.
@@ -103,8 +106,15 @@ def main() -> int:
         validation_issues = []
         for candidate in followup_candidates:
             followup_urls.add(candidate["canonical_url"])
+            fkey = f"fu:{candidate['story_id']}"
+            fhash = text_hash(candidate["title"], candidate["text"])
             try:
-                verdict = scripts.validate_followup(candidate)
+                hit = cache.get_script(fkey, fhash)      # already validated AND fact-checked earlier today
+                if hit:
+                    verdict = {"material_update": True,
+                               "update_summary": hit["meta"].get("update_summary", "Verified development")}
+                else:
+                    verdict = scripts.validate_followup(candidate)
                 if not verdict.get("material_update"):
                     log.info("FOLLOW-UP REJECTED (%s): %s", verdict.get("reason", "not material"), candidate["title"][:80])
                     continue
@@ -119,7 +129,12 @@ def main() -> int:
                     "previous_title": candidate["previous_title"],
                     "update_summary": verdict.get("update_summary", "Verified development"),
                 }
-                item["en"] = scripts.build_story_en(item)
+                if hit:
+                    item["en"] = hit["en"]
+                    log.info("FOLLOW-UP script reused from earlier today: %s", candidate["title"][:70])
+                else:
+                    item["en"] = scripts.build_story_en(item)
+                    cache.put_script(fkey, fhash, item["en"], {"update_summary": item["update_summary"]})   # save now
                 followups.append(item)
                 log.info("FOLLOW-UP ACCEPTED: %s -> %s", candidate["previous_title"][:55], candidate["title"][:70])
             except StoryRejected as ex:
@@ -150,7 +165,6 @@ def main() -> int:
         candidates += [s for s in rss if s["url"] not in have]    # RSS tops up if ChatGPT returned too few
 
         # ---- Stage 1 done: save everything that was gathered to the Google Sheet (before any review)
-        today = d.isoformat()
         sheet = None
         try:
             sheet = SheetStore.from_env()
@@ -163,23 +177,31 @@ def main() -> int:
         # ---- Stage 2: Gemini reviews and cross-checks the gathered news against previous news
         previous = []
         try:
-            previous = sheet.read_recent(30) if sheet else []
+            # exclude today: on a retry today's own verified rows must not count as "previously covered"
+            previous = sheet.read_recent(30, exclude_day=today) if sheet else []
         except Exception as ex:
             log.warning("Could not read previous news from the sheet (%s)", str(ex)[:200])
         known = {p["id"] for p in previous}
         previous += [{"id": k, "title": v.get("title", ""), "summary": (v.get("summary") or "")[:300],
                       "date": str(v.get("first_published", ""))[:10]}
                      for k, v in state.get("stories", {}).items() if k not in known and v.get("title")]
-        candidates = review.review_candidates(candidates, previous, cfg, sheet, today)
+        candidates = review.review_candidates(candidates, previous, cfg, sheet, today, cache)
         # ---- Stage 3 (below): Gemini summarises the reviewed stories into the day's script
         stories = list(followups)
         for s in candidates:
             if len(stories) >= cfg["news"]["max_stories"]:
                 break
             try:
-                s["en"] = scripts.build_story_en(s)
+                shash = text_hash(s["title"], s["text"], s.get("update_summary", ""), s.get("previous_title", ""))
+                hit = cache.get_script(s["id"], shash)
+                if hit:
+                    s["en"] = hit["en"]
+                    log.info("ACCEPTED (script reused from earlier today): %s", s["title"][:80])
+                else:
+                    s["en"] = scripts.build_story_en(s)
+                    cache.put_script(s["id"], shash, s["en"])     # saved the moment it passes the fact-check
+                    log.info("ACCEPTED: %s", s["title"][:80])
                 stories.append(s)
-                log.info("ACCEPTED: %s", s["title"][:80])
             except StoryRejected as ex:
                 issue = f"New-story validation rejected '{s['title'][:80]}': {ex}"
                 validation_issues.append(issue)

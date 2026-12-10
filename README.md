@@ -44,6 +44,9 @@ YouTube Studio, then leave the cron on.
   runs, including validation, rendering and YouTube upload failures. Configure Gmail with a Google App Password.
 - Quality gate: if duration/size checks fail, the video uploads **private and unscheduled** and you are alerted.
 - Uploads set `containsSyntheticMedia=true`; descriptions credit sources with publication dates.
+- `state/story_cache.json` is committed too, even after a failed run. It keeps today's review verdicts and
+  fact-checked scripts, so a retry (or the next manual run the same day) only does the work that is still
+  missing. The Google Sheet holds the same review verdicts (status/importance/summary columns).
 - `state/published.json` is committed each run (dedupe memory, and it prevents GitHub from disabling the schedule
   after 60 days of inactivity).
 

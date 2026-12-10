@@ -118,14 +118,27 @@ class SheetStore:
         return len(new)
 
     # ------------------------------------------------------------ previous news
-    def read_recent(self, days: int = 30) -> list[dict]:
-        """Stories verified or used within the last `days` days, newest first."""
+    def read_recent(self, days: int = 30, exclude_day: str | None = None) -> list[dict]:
+        """Stories verified or used within the last `days` days, newest first.
+        exclude_day: leave that day out (today's own rows must not count as 'previously covered' on a retry)."""
         cutoff = (date.today() - timedelta(days=days)).isoformat()
         out = []
         for r in reversed(self._load(force=True)):
+            if r[COL["date"]] == exclude_day:
+                continue
             if r[COL["date"]] >= cutoff and r[COL["status"]] in ("verified", "update", "used"):
                 out.append({"id": r[COL["story_id"]], "title": r[COL["title"]], "url": r[COL["url"]],
                             "date": r[COL["date"]], "summary": r[COL["summary"]] or r[COL["title"]]})
+        return out
+
+    def read_day(self, day: str) -> dict[str, dict]:
+        """Review results already saved for `day` (story_id -> status/importance/summary/...), so a retry can
+        skip stories that were already reviewed. Rows still at 'gathered' are not included."""
+        keys = ("status", "importance", "summary", "review_notes", "update_of", "update_summary")
+        out = {}
+        for r in self._load(force=True):
+            if r[COL["date"]] == day and r[COL["status"]] and r[COL["status"]] != "gathered":
+                out[r[COL["story_id"]]] = {k: r[COL[k]] for k in keys}
         return out
 
     # ------------------------------------------------------------ stage 2/3: write review results back
@@ -151,6 +164,10 @@ class SheetStore:
             self._call("POST", f"{self.base}/values:batchUpdate",
                        json={"valueInputOption": "RAW", "data": data})
             self._rows = None
+
+    def update_one(self, day: str, story_id: str, fields: dict) -> None:
+        """Save one story's result right away (used after each single verification)."""
+        self.update_many(day, [(story_id, fields)])
 
     def mark_used(self, day: str, ids: list[str]) -> None:
         self.update_many(day, [(i, {"status": "used", "in_video": "yes"}) for i in ids])
