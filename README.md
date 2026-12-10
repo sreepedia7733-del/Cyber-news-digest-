@@ -39,6 +39,12 @@ Edit these to change how each step behaves; no code change needed.
 - `prompts/verify.md` - Gemini reviews each story: verified?, new / update to earlier news / already known?, published?
   Only stories that really appeared in a video (sheet status `used`) count as published/known.
 - `prompts/presentation.md` - Gemini writes the slides and narration for the video.
+- `prompts/thumbnail.md` - *cybernews-thumbnail-designer*: Gemini chooses 2-5 words and one visual for the most
+  important story; the 1280x720 thumbnail is drawn in HTML (black / dark blue / red / yellow). Wording that claims
+  zero-day, ransomware, breach, etc. is rejected unless the story text supports it.
+- `prompts/seo.md` - *cybernews-hashtag-generator*: Gemini writes the title, description intro, 5 hashtags, tags,
+  related searches and call to action. Chapter timestamps, sources and the AI disclosure come from code.
+If Gemini is unavailable, both steps fall back to the plain title/description/tags and a plain thumbnail.
 Gathered stories and every review verdict are saved to the Google Sheet (`GOOGLE_SHEETS_CREDENTIALS`, `SHEET_ID`).
 
 ## Behaviour and safeguards

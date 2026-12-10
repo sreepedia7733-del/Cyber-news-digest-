@@ -8,7 +8,7 @@ from pathlib import Path
 from . import notify
 from .ai import scripts
 from .ai.scripts import StoryRejected
-from .ai import llm
+from .ai import llm, seo, thumbnail
 from .audio import tts
 from .news.fetch import get_followup_candidates, get_top_stories
 from .news.gemini_gather import gather_with_gemini
@@ -41,8 +41,9 @@ def build_language(lang, stories, d, out_dir: Path, cfg, args, state_urls):
 
     mp4 = wd / f"digest_{lang}.mp4"
     top = stories[0]
+    thumb_copy = thumbnail.build_copy(stories)      # thumbnail skill; plain wording if Gemini is unavailable
     thumb = render_video(scenes, audio_paths, durations, lang, scripts.date_label(lang, d), wd, srt_path, mp4,
-                         top[lang]["headline"], top[lang]["severity"])
+                         top[lang]["headline"], top[lang]["severity"], thumb_copy)
     for a in audio_paths:
         a.unlink(missing_ok=True)
 
@@ -68,8 +69,14 @@ def build_language(lang, stories, d, out_dir: Path, cfg, args, state_urls):
     title = metadata.build_title(cfg, lang, d, top[lang]["headline"])
     desc = metadata.build_description(lang, stories, story_offsets, d)
     tags = metadata.build_tags(cfg, stories)
-    (wd / "metadata.json").write_text(json.dumps({"title": title, "description": desc, "tags": tags, "problems": problems},
-                                                 ensure_ascii=False, indent=1), encoding="utf-8")
+    # SEO skill: title / description / hashtags / tags. None -> keep the plain versions built above.
+    seo_meta = seo.build(cfg, stories, story_offsets, offsets[-1] if len(offsets) > 1 else None, d)
+    if seo_meta:
+        title, desc, tags = seo_meta["title"], seo_meta["description"], seo_meta["tags"]
+    (wd / "metadata.json").write_text(json.dumps(
+        {"title": title, "description": desc, "tags": tags, "problems": problems,
+         "thumbnail": thumb_copy, "seo": seo_meta["seo"] if seo_meta else None},
+        ensure_ascii=False, indent=1), encoding="utf-8")
     if args.dry_run or args.skip_upload:
         log.info("[%s] dry run: skipping upload. Problems: %s", lang, problems or "none")
         return None, problems

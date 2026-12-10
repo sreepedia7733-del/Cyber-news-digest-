@@ -75,7 +75,7 @@ def scene_html(scene: dict, lang: str, date_label: str) -> str:
 </body></html>"""
 
 
-def thumbnail_html(lang: str, date_label: str, headline: str, severity: str | None) -> str:
+def _thumbnail_html_basic(lang: str, date_label: str, headline: str, severity: str | None) -> str:
     L = LABELS[lang]
     e = html.escape
     col = SEV_COLOR.get(severity or "High")
@@ -89,3 +89,87 @@ html,body{{width:1280px;height:720px}}
 </style></head><body><div class="grid" style="animation:none"></div>
 <div class="t">{e(L["brand"])}</div><div class="h">{e(headline)}</div>
 <div class="d">{e(date_label)}</div><div class="l">"ENGLISH"</div></body></html>"""
+
+
+# ---------------------------------------------------------------- cinematic thumbnail (cybernews-thumbnail-designer)
+THUMB_ICONS = {
+    "warning": ICONS["what_happened"],
+    "shield": '<path d="M50 8 L88 22 V50 C88 74 70 90 50 96 C30 90 12 74 12 50 V22 Z"/>'
+              '<path d="M50 34 V60 M50 72 V76"/>',   # exclamation, not a check mark: this is an alert
+    "lock": '<rect x="22" y="44" width="56" height="44" rx="8"/><path d="M34 44 v-12 a16 16 0 0 1 32 0 v12"/>'
+            '<path d="M50 60 v14"/>',
+    "bug": '<ellipse cx="50" cy="58" rx="20" ry="26"/><circle cx="50" cy="26" r="9"/><path d="M50 32 V84 M30 52 H12 '
+           'M70 52 H88 M31 68 L14 78 M69 68 L86 78 M33 40 L18 30 M67 40 L82 30"/>',
+    "server": '<rect x="14" y="14" width="72" height="22" rx="5"/><rect x="14" y="40" width="72" height="22" rx="5"/>'
+              '<rect x="14" y="66" width="72" height="22" rx="5"/><path d="M26 25 h4 M26 51 h4 M26 77 h4"/>',
+    "key": '<circle cx="32" cy="50" r="16"/><path d="M48 50 H90 M74 50 V64 M84 50 V60"/>',
+}
+RED, YELLOW = "#ff2d4b", "#ffd23f"
+
+
+def _fit_headline(words: list[str], width: int = 700, height: int = 440, char_w: float = 0.7, line_h: float = 1.04) -> int:
+    """Largest font size (px) at which the words fit the box; widths are estimated for heavy upper-case type."""
+    size = 150
+    while size > 56:
+        lines, cur = 1, 0.0
+        for w in words:
+            need = len(w) * char_w * size
+            if need > width:                 # a single word wider than the column can never fit at this size
+                lines += 99
+            if cur == 0:
+                cur = need
+            elif cur + 0.4 * char_w * size + need <= width:
+                cur += 0.4 * char_w * size + need
+            else:
+                lines, cur = lines + 1, need
+        if lines * size * line_h <= height:
+            return size
+        size -= 4
+    return 56
+
+
+def thumbnail_html(lang: str, date_label: str, headline: str, severity: str | None, copy: dict | None = None) -> str:
+    """1280x720 thumbnail. With `copy` (from ai/thumbnail.build_copy): black / dark blue / red / yellow cinematic
+    layout with one dominant icon and 2-5 large words. Without it, the plain template is used."""
+    if not copy:
+        return _thumbnail_html_basic(lang, date_label, headline, severity)
+    e = html.escape
+    L = LABELS[lang]
+    words = str(copy["headline"]).split()
+    size = _fit_headline(words)
+    hl = str(copy.get("highlight_word", "")).upper()
+    spans = "".join(
+        f'<span class="w{" hl" if w.strip("!?") == hl else ""}">{e(w)}</span> ' for w in words)
+    sev = copy.get("severity") or severity or "High"
+    chip_col = SEV_COLOR.get(sev, RED)
+    icon = THUMB_ICONS.get(copy.get("visual"), THUMB_ICONS["shield"])
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+*{{box-sizing:border-box;margin:0;padding:0}}
+html,body{{width:1280px;height:720px;overflow:hidden}}
+body{{font-family:'Noto Sans',sans-serif;color:#fff;
+ background:radial-gradient(620px 520px at 82% 52%,rgba(255,45,75,.38) 0%,transparent 70%),
+ radial-gradient(900px 500px at 8% 0%,#0d2a66 0%,transparent 65%),linear-gradient(150deg,#02050d,#07122b 55%,#02050d)}}
+.grid{{position:absolute;inset:0;background-image:linear-gradient(rgba(0,160,255,.07) 1px,transparent 1px),
+ linear-gradient(90deg,rgba(0,160,255,.07) 1px,transparent 1px);background-size:48px 48px}}
+.vig{{position:absolute;inset:0;background:radial-gradient(ellipse at center,transparent 55%,rgba(0,0,0,.65) 100%)}}
+.bar{{position:absolute;left:70px;top:70px;width:8px;height:64px;background:{YELLOW}}}
+.brand{{position:absolute;left:96px;top:70px;font-size:26px;font-weight:700;letter-spacing:4px;color:#9fd8ff}}
+.chip{{position:absolute;left:96px;top:104px;font-size:24px;font-weight:800;letter-spacing:2px;color:#07101f;
+ background:{chip_col};padding:4px 16px;border-radius:8px}}
+.h{{position:absolute;left:70px;top:170px;width:700px;height:440px;display:flex;align-items:center;
+ font-size:{size}px;font-weight:900;line-height:1.04;text-transform:uppercase;text-shadow:0 6px 26px rgba(0,0,0,.85)}}
+.h div{{width:100%}}
+.w{{white-space:nowrap}}
+.hl{{color:{YELLOW};text-shadow:0 0 34px rgba(255,210,63,.55),0 6px 26px rgba(0,0,0,.85)}}
+.icon{{position:absolute;right:90px;top:150px;width:420px;height:420px}}
+.icon svg{{width:100%;height:100%;fill:none;stroke:{RED};stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round;
+ filter:drop-shadow(0 0 22px rgba(255,45,75,.85))}}
+.dot{{position:absolute;right:112px;top:132px;width:26px;height:26px;border-radius:50%;background:{YELLOW};
+ box-shadow:0 0 24px {YELLOW}}}
+.date{{position:absolute;left:70px;bottom:64px;font-size:30px;font-weight:700;color:#07101f;background:{YELLOW};
+ padding:6px 22px;border-radius:10px}}
+</style></head><body><div class="grid"></div><div class="vig"></div>
+<div class="bar"></div><div class="brand">{e(L["brand"])}</div><div class="chip">{e(L["sev"].get(sev, sev.upper()))}</div>
+<div class="h"><div>{spans}</div></div>
+<div class="icon"><svg viewBox="0 0 100 100">{icon}</svg></div><div class="dot"></div>
+<div class="date">{e(date_label)}</div></body></html>"""
