@@ -13,19 +13,21 @@ from datetime import timedelta
 from pathlib import Path
 
 from .. import notify
-from ..ai import llm
+from ..ai import gemini_assets, llm
 from ..ai.llm import LLMUnavailable, generate_json
 from ..ai.scripts import CHECK_PROMPT, StoryRejected
 from ..audio import tts
 from ..news.fetch import collect_items, fetch_article
 from ..utils import ROOT, load_yaml, log, media_duration, now_ist, settings, setup_logging
 from ..video import scenes as video_scenes
+from ..video.endcard import end_card
 from ..video.render import render_video
 from ..youtube import upload
 
 SYSTEM = ("You are a careful threat-intelligence writer for a weekly YouTube explainer. Use ONLY facts present in "
           "the labelled source texts. Never invent CVE IDs, malware names, victims, numbers, dates or attribution. "
-          "Paraphrase fully; never copy sentences.")
+          "Paraphrase fully; never copy sentences. STYLE: sound like a sharp, engaging explainer host; open with a hook "
+          "on why this group's activity matters, use short vivid sentences and concrete source-backed details, no hype.")
 
 KINDS = ["what_happened", "who_is_affected", "what_to_do"]
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,7}", re.I)
@@ -173,8 +175,9 @@ def build_scenes(segments: list[dict], quiet: list[str], d, tc: dict) -> list[di
     scenes.append({"kind": "outro", "title": "Stay safe this week", "bullets": [
         "Patch exposed systems", "Enable MFA", "Hunt for reported indicators"],
         "narration": "That's the weekly threat actor report. Keep systems patched, use multi-factor authentication, "
-                     "and check your logs against the indicators the vendors publish. See you next Monday.",
+                     "and check your logs against the indicators the vendors publish.",
         "story_idx": None, "severity": None, "source": None})
+    scenes.append(end_card("weekly"))
     return scenes
 
 
@@ -284,8 +287,9 @@ def main() -> int:
 
         headline = segments[0]["seg"]["headline"]
         mp4 = wd / "digest_en.mp4"
+        thumb_bg = gemini_assets.make_thumbnail_background(headline, tc["brand"].title(), wd)
         thumb = render_video(scenes, audio_paths, durations, "en", wk.strftime("%d %B %Y"), wd, srt_path, mp4,
-                             headline, None)
+                             headline, None, thumb_bg)
         for a in audio_paths:
             a.unlink(missing_ok=True)
 
@@ -301,6 +305,11 @@ def main() -> int:
         title = title if len(title) <= 100 else title[:97].rstrip() + "..."
         desc = build_description(segments, scenes, offsets, wk, tc)
         tags = list(tc["base_tags"]) + [s["actor"]["name"].split(" (")[0] for s in segments]
+        heads = [s["seg"]["headline"] for s in segments]
+        title = gemini_assets.make_title(title, heads, tc["brand"].title(), wk.strftime("%d %b %Y"))
+        hashtags, extra_tags = gemini_assets.make_hashtags(heads, tc["brand"].title())
+        desc = gemini_assets.apply_hashtags(desc, hashtags)
+        tags = gemini_assets.merge_tags(tags, extra_tags)
         (wd / "metadata.json").write_text(json.dumps({"title": title, "description": desc, "tags": tags,
                                                       "problems": problems}, ensure_ascii=False, indent=1), encoding="utf-8")
         report = [f"Actors covered: {', '.join(sorted(covered))}", f"Quiet: {len(quiet)} tracked groups"]

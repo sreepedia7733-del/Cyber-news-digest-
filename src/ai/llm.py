@@ -305,10 +305,12 @@ def _try_provider(provider: str, cfg, prompt, system, json_mode, temperature) ->
 
 # ---------------------------------------------------------------- public API
 DEFAULT_ROLES = {
-    # ChatGPT gathers (see news/gpt_gather.py); Gemini reviews + summarises; OpenAI fact-checks the script.
-    "write": ["gemini", "openai", "openrouter", "perplexity"],    # Gemini summarises the day's content
+    # ChatGPT gathers (news/gpt_gather.py) and writes the narration scripts; Gemini reviews, fact-checks (a different
+    # model family than the writer) and makes titles/hashtags (+ thumbnails, see ai/gemini_assets.py).
+    "write": ["openai", "gemini", "openrouter", "perplexity"],    # ChatGPT turns stories into engaging scripts
     "review": ["gemini", "openrouter", "openai", "perplexity"],   # Gemini reviews what ChatGPT gathered
-    "check": ["openai", "openrouter", "gemini", "perplexity"],    # script fact-check by a different model family
+    "check": ["gemini", "openrouter", "openai", "perplexity"],    # fact-check by a different model than the writer
+    "meta": ["gemini", "openrouter", "openai", "perplexity"],     # titles + hashtags
 }
 
 

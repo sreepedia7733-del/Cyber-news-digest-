@@ -8,7 +8,7 @@ from pathlib import Path
 from . import notify
 from .ai import scripts
 from .ai.scripts import StoryRejected
-from .ai import llm
+from .ai import gemini_assets, llm
 from .audio import tts
 from .news.fetch import get_followup_candidates, get_top_stories
 from .news.gpt_gather import gather_with_chatgpt
@@ -16,6 +16,7 @@ from .news.sheet import SheetStore
 from .podcast import publish as podcast
 from .ai import review
 from .utils import ROOT, load_state, log, media_duration, now_ist, save_state, settings, setup_logging
+from .video.endcard import end_card
 from .video.render import render_video
 from .youtube import metadata, upload
 
@@ -25,6 +26,8 @@ def build_language(lang, stories, d, out_dir: Path, cfg, args, state_urls):
     wd = out_dir / lang
     wd.mkdir(parents=True, exist_ok=True)
     scenes = scripts.build_scenes(lang, stories, d)
+    if lang == "en":
+        scenes.append(end_card("daily"))          # like / share / subscribe
     (wd / "script.json").write_text(json.dumps(scenes, ensure_ascii=False, indent=1), encoding="utf-8")
 
     audio_paths, durations = [], []
@@ -41,8 +44,10 @@ def build_language(lang, stories, d, out_dir: Path, cfg, args, state_urls):
 
     mp4 = wd / f"digest_{lang}.mp4"
     top = stories[0]
+    thumb_bg = gemini_assets.make_thumbnail_background(top[lang]["headline"], "Daily cybersecurity digest", wd) \
+        if lang == "en" else None
     thumb = render_video(scenes, audio_paths, durations, lang, scripts.date_label(lang, d), wd, srt_path, mp4,
-                         top[lang]["headline"], top[lang]["severity"])
+                         top[lang]["headline"], top[lang]["severity"], thumb_bg)
     for a in audio_paths:
         a.unlink(missing_ok=True)
 
@@ -65,6 +70,12 @@ def build_language(lang, stories, d, out_dir: Path, cfg, args, state_urls):
     title = metadata.build_title(cfg, lang, d, top[lang]["headline"])
     desc = metadata.build_description(lang, stories, story_offsets, d)
     tags = metadata.build_tags(cfg, stories)
+    if lang == "en":                              # Gemini: sharper title + hashtags (falls back to the defaults)
+        heads = [s["en"]["headline"] for s in stories]
+        title = gemini_assets.make_title(title, heads, "Daily cybersecurity digest", d.strftime("%d %b %Y"))
+        hashtags, extra_tags = gemini_assets.make_hashtags(heads, "Daily cybersecurity digest")
+        desc = gemini_assets.apply_hashtags(desc, hashtags)
+        tags = gemini_assets.merge_tags(tags, extra_tags)
     (wd / "metadata.json").write_text(json.dumps({"title": title, "description": desc, "tags": tags, "problems": problems},
                                                  ensure_ascii=False, indent=1), encoding="utf-8")
     if args.dry_run or args.skip_upload:

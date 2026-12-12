@@ -54,6 +54,12 @@ quality:
   min_minutes: 1      # lowered so a short single-story digest isn't flagged and held as PRIVATE
   max_minutes: 21
 
+gemini_assets:                     # Gemini makes the title, hashtags and thumbnail art (prompts: config/prompts/*.md)
+  title: true
+  hashtags: true
+  thumbnail: true
+  thumbnail_model: gemini-2.5-flash-image   # image-capable Gemini model; any failure falls back to the HTML thumbnail
+
 threat:                            # weekly threat-actor report (published every Monday 10:00 IST): python -m src.threat.report
   brand: "WEEKLY THREAT ACTOR REPORT"
   window_hours: 168                # last 7 days of vendor/government research

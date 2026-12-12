@@ -75,12 +75,15 @@ def scene_html(scene: dict, lang: str, date_label: str) -> str:
 </body></html>"""
 
 
-def thumbnail_html(lang: str, date_label: str, headline: str, severity: str | None) -> str:
+def thumbnail_html(lang: str, date_label: str, headline: str, severity: str | None, bg_uri: str | None = None) -> str:
     L = LABELS[lang]
     e = html.escape
     col = SEV_COLOR.get(severity or "High")
+    bg = (f"body{{background:linear-gradient(90deg,rgba(7,16,31,.88) 0%,rgba(7,16,31,.55) 55%,rgba(7,16,31,.1) 100%),"
+          f"url({bg_uri}) center/cover no-repeat !important}}.grid{{display:none}}.h{{text-shadow:0 4px 18px #000}}"
+          if bg_uri else "")
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>{CSS}
-html,body{{width:1280px;height:720px}}
+html,body{{width:1280px;height:720px}}{bg}
 .t{{position:absolute;left:60px;top:90px;right:60px;font-size:40px;letter-spacing:4px;color:#7fe7ff}}
 .h{{position:absolute;left:60px;top:200px;right:60px;font-size:78px;font-weight:800;line-height:1.15}}
 .d{{position:absolute;left:60px;bottom:60px;font-size:40px;color:#fff;background:{col};color:#07101f;

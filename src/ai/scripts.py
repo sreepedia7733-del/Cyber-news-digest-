@@ -16,7 +16,10 @@ from .llm import LLMUnavailable, generate_json
 
 SYSTEM = ("You are a careful cybersecurity news writer for a daily YouTube explainer. "
           "Use ONLY facts present in the supplied source text. Never invent CVE IDs, numbers, names, dates or "
-          "attribution. If something is unknown, leave it out. Paraphrase fully; never copy sentences.")
+          "attribution. If something is unknown, leave it out. Paraphrase fully; never copy sentences. "
+          "STYLE: sound like a sharp, engaging explainer host. Open the first scene with a hook on why this matters "
+          "to the viewer, use short vivid sentences and concrete details from the source, and explain jargon in a "
+          "few plain words. No hype, no fear-mongering, no filler.")
 
 SCENE_KINDS = ["what_happened", "who_is_affected", "why_it_matters", "what_to_do"]
 
