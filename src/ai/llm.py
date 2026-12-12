@@ -135,7 +135,10 @@ def _openrouter(prompt, system, json_mode, temperature, model) -> str:
     r = requests.post(cfg.get("openrouter_url", "https://openrouter.ai/api/v1/chat/completions"),
                       headers={"Authorization": f"Bearer {env('OPENROUTER_API_KEY')}",
                                "X-Title": "Cyber News Digest"},
-                      json={"model": model, "messages": msgs, "temperature": temperature}, timeout=_timeout())
+                      # Without max_tokens OpenRouter reserves the model's maximum (65536) against the balance and
+                      # answers 402 when credits are low, even though replies are tiny. Cap it.
+                      json={"model": model, "messages": msgs, "temperature": temperature,
+                            "max_tokens": int(cfg.get("openrouter_max_tokens", 3000))}, timeout=_timeout())
     if r.status_code in (429, 500, 502, 503, 504):
         raise _Retryable(f"OpenRouter retryable {r.status_code}: {r.text[:200]}", _retry_after(r))
     if r.status_code in (400, 401, 402, 403, 404):    # 402 = out of credits
