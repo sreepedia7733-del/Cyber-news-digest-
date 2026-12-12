@@ -33,9 +33,12 @@ def env(name: str, required: bool = True) -> str | None:
     return val
 
 
-def run(cmd: list[str], cwd: str | Path | None = None) -> None:
+def run(cmd: list[str], cwd: str | Path | None = None, timeout: int = 1800) -> None:
     log.debug("run: %s", " ".join(map(str, cmd)))
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"Command timed out after {timeout}s: {' '.join(map(str, cmd))[:300]}")
     if proc.returncode != 0:
         raise RuntimeError(f"Command failed: {' '.join(map(str, cmd))}\n{proc.stderr[-2000:]}")
 
