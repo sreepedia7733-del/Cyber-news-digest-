@@ -22,3 +22,6 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+
+# Podcast site checkout (published to the gh-pages branch by the workflow)
+site/

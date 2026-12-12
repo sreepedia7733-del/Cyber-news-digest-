@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import re
+import time
 from pathlib import Path
 
 import requests
@@ -26,18 +27,29 @@ def _google(text: str, g: dict, out: str) -> None:
 
 def synth(text: str, lang: str, out: str) -> float:
     v = settings()["voices"][lang]
-    for attempt in range(3):
+    last = None
+    for attempt in range(4):
         try:
-            asyncio.run(_edge(text, v["edge"], v["rate"], out))
+            asyncio.run(asyncio.wait_for(_edge(text, v["edge"], v["rate"], out), timeout=90))
             if Path(out).exists() and Path(out).stat().st_size > 1000:
                 return media_duration(out)
+            last = "empty audio file"
         except Exception as ex:
-            log.warning("edge-tts attempt %d failed: %s", attempt + 1, ex)
+            last = f"{type(ex).__name__}: {ex}"
+        log.warning("edge-tts attempt %d failed: %s", attempt + 1, last)
+        time.sleep(3 * (attempt + 1))          # back off: rate limits/blocks rarely clear instantly
     if env("GOOGLE_TTS_API_KEY", required=False):
         log.warning("Using Google Cloud TTS fallback")
-        _google(text, v["google"], out)
-        return media_duration(out)
-    raise RuntimeError("TTS failed (edge-tts blocked and no GOOGLE_TTS_API_KEY set)")
+        for attempt in range(3):
+            try:
+                _google(text, v["google"], out)
+                return media_duration(out)
+            except Exception as ex:
+                last = f"{type(ex).__name__}: {ex}"
+                log.warning("Google TTS attempt %d failed: %s", attempt + 1, last)
+                time.sleep(3 * (attempt + 1))
+        raise RuntimeError(f"TTS failed on edge-tts and Google TTS. Last error: {last}")
+    raise RuntimeError(f"TTS failed (edge-tts blocked/limited and no GOOGLE_TTS_API_KEY set). Last error: {last}")
 
 
 def _chunks(narration: str, max_chars: int = 84) -> list[str]:

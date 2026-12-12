@@ -36,11 +36,30 @@ def render_video(scenes, audio_paths, durations, lang, date_label, wd: Path, srt
     v = cfg["video"]
     clips = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(args=["--no-sandbox"])
-        page = browser.new_page(viewport={"width": v["width"], "height": v["height"]})
+        browser = p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])   # /dev/shm is tiny on CI
+
+        def new_page():
+            pg = browser.new_page(viewport={"width": v["width"], "height": v["height"]})
+            pg.set_default_timeout(60_000)
+            return pg
+
+        page = new_page()
         for i, (sc, au, du) in enumerate(zip(scenes, audio_paths, durations)):
             log.info("[%s] scene %d/%d (%s, %.1fs)", lang, i + 1, len(scenes), sc["kind"], du)
-            clips.append(_scene_clip(page, sc, lang, date_label, au, du, wd, i, cfg))
+            for attempt in range(3):      # one stuck/crashed page must not sink the whole video
+                try:
+                    clips.append(_scene_clip(page, sc, lang, date_label, au, du, wd, i, cfg))
+                    break
+                except Exception as ex:
+                    log.warning("scene %d attempt %d failed: %s: %s", i + 1, attempt + 1, type(ex).__name__, str(ex)[:300])
+                    shutil.rmtree(wd / f"frames_{i:03d}", ignore_errors=True)
+                    if attempt == 2:
+                        raise
+                    try:
+                        page.close()
+                    except Exception:
+                        pass
+                    page = new_page()
         tpage = browser.new_page(viewport={"width": 1280, "height": 720})
         tpage.set_content(thumbnail_html(lang, date_label, thumb_headline, thumb_severity), wait_until="load")
         tpage.evaluate("document.fonts.ready")

@@ -13,6 +13,7 @@ from .audio import tts
 from .news.fetch import get_followup_candidates, get_top_stories
 from .news.gpt_gather import gather_with_chatgpt
 from .news.sheet import SheetStore
+from .podcast import publish as podcast
 from .ai import review
 from .utils import ROOT, load_state, log, media_duration, now_ist, save_state, settings, setup_logging
 from .video.render import render_video
@@ -48,7 +49,7 @@ def build_language(lang, stories, d, out_dir: Path, cfg, args, state_urls):
     # ---- quality gate ----
     q = cfg["quality"]
     problems = []
-    if not mp4.exists() or mp4.stat().st_size < 5_000_000:
+    if not mp4.exists() or mp4.stat().st_size < 1_000_000:
         problems.append("MP4 missing or suspiciously small")
     else:
         vid_min = media_duration(mp4) / 60
@@ -73,6 +74,11 @@ def build_language(lang, stories, d, out_dir: Path, cfg, args, state_urls):
     publish_at = None if problems else upload.next_publish_time(cfg["publish_time_ist"].strip())
     vid = upload.upload(str(mp4), str(thumb), str(srt_path), title, desc, tags,
                         cfg["youtube"]["language_codes"][lang], cfg["youtube"]["category_id"], publish_at)
+    if not problems:
+        try:    # the podcast must never sink the YouTube run
+            podcast.publish(mp4, thumb, title, desc, d, cfg)
+        except Exception as ex:
+            log.warning("Podcast publish failed: %s: %s", type(ex).__name__, str(ex)[:300])
     return (vid, publish_at), problems
 
 

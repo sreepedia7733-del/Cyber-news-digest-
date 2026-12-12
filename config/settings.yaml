@@ -7,7 +7,7 @@ news:
   window_hours_monday: 36
   candidates: 14        # stories fetched in full + enriched before final ranking
   max_stories: 7
-  min_stories: 5
+  min_stories: 1
   max_article_chars: 6000
   followup_days: 30
   followup_window_hours: 36   # catches feed entries updated since the previous daily run
@@ -51,8 +51,16 @@ video:
   music_volume: 0.08
 
 quality:
-  min_minutes: 14
+  min_minutes: 1      # lowered so a short single-story digest isn't flagged and held as PRIVATE
   max_minutes: 21
+
+podcast:                           # audio episode + RSS feed for Spotify (hosted on GitHub Pages, gh-pages branch)
+  enabled: true
+  title: cybernews
+  description: "Daily verified cybersecurity news: vulnerabilities, breaches and threats, explained briefly."
+  author: cybernews
+  base_url: https://sreepedia7733-del.github.io/Cyber-news-digest-
+  site_dir: site
 
 youtube:
   category_id: "28"                # Science & Technology
