@@ -2,7 +2,7 @@ name: Weekly Threat Actor Report
 
 on:
   schedule:
-    - cron: "30 20 * * 6"      # Saturday 20:30 UTC = Sunday 02:00 IST; the video is scheduled for 06:00 IST Sunday
+    - cron: "30 20 * * 0"      # Sunday 20:30 UTC = Monday 02:00 IST; the video is scheduled for 10:00 IST Monday
   workflow_dispatch:
     inputs:
       dry_run:

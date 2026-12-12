@@ -9,6 +9,7 @@ import json
 import re
 import sys
 import traceback
+from datetime import timedelta
 from pathlib import Path
 
 from .. import notify
@@ -83,6 +84,11 @@ def group_by_actor(items: list[dict], actors: list[dict]) -> dict[str, list[dict
                 uniq.append(it)
         groups[name] = uniq
     return groups
+
+
+def week_end(d):
+    """Report runs early Monday; the week it covers ended on Sunday."""
+    return d - timedelta(days=1) if d.weekday() == 0 else d
 
 
 def _label(dt) -> str:
@@ -167,7 +173,7 @@ def build_scenes(segments: list[dict], quiet: list[str], d, tc: dict) -> list[di
     scenes.append({"kind": "outro", "title": "Stay safe this week", "bullets": [
         "Patch exposed systems", "Enable MFA", "Hunt for reported indicators"],
         "narration": "That's the weekly threat actor report. Keep systems patched, use multi-factor authentication, "
-                     "and check your logs against the indicators the vendors publish. See you next Sunday.",
+                     "and check your logs against the indicators the vendors publish. See you next Monday.",
         "story_idx": None, "severity": None, "source": None})
     return scenes
 
@@ -209,6 +215,7 @@ def main() -> int:
     cfg = settings()
     tc = cfg["threat"]
     d = now_ist().date()
+    wk = week_end(d)                                      # date shown in the video
     out_dir = ROOT / "out" / f"threat-{d.isoformat()}"
     setup_logging(out_dir / "run.log")
     video_scenes.LABELS["en"]["brand"] = tc["brand"]        # on-screen header for this video series
@@ -260,7 +267,7 @@ def main() -> int:
 
         covered = {s["actor"]["name"] for s in segments}
         quiet = [a["name"] for a in actors if a["name"] not in groups and a["name"] not in covered]
-        scenes = build_scenes(segments, quiet, d, tc)
+        scenes = build_scenes(segments, quiet, wk, tc)
         wd = out_dir / "en"
         wd.mkdir(parents=True, exist_ok=True)
         (wd / "script.json").write_text(json.dumps(scenes, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -277,7 +284,7 @@ def main() -> int:
 
         headline = segments[0]["seg"]["headline"]
         mp4 = wd / "digest_en.mp4"
-        thumb = render_video(scenes, audio_paths, durations, "en", d.strftime("%d %B %Y"), wd, srt_path, mp4,
+        thumb = render_video(scenes, audio_paths, durations, "en", wk.strftime("%d %B %Y"), wd, srt_path, mp4,
                              headline, None)
         for a in audio_paths:
             a.unlink(missing_ok=True)
@@ -290,9 +297,9 @@ def main() -> int:
             if not tc["min_minutes"] <= minutes <= tc["max_minutes"]:
                 problems.append(f"duration {minutes:.1f} min outside {tc['min_minutes']}-{tc['max_minutes']} min")
 
-        title = f"{tc['brand'].title()} | {d.strftime('%d %b %Y')} | {headline}"
+        title = f"{tc['brand'].title()} | {wk.strftime('%d %b %Y')} | {headline}"
         title = title if len(title) <= 100 else title[:97].rstrip() + "..."
-        desc = build_description(segments, scenes, offsets, d, tc)
+        desc = build_description(segments, scenes, offsets, wk, tc)
         tags = list(tc["base_tags"]) + [s["actor"]["name"].split(" (")[0] for s in segments]
         (wd / "metadata.json").write_text(json.dumps({"title": title, "description": desc, "tags": tags,
                                                       "problems": problems}, ensure_ascii=False, indent=1), encoding="utf-8")
