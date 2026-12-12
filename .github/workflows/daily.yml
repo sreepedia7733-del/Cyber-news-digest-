@@ -55,6 +55,14 @@ jobs:
           pip install -r requirements.txt
           playwright install --with-deps chromium
 
+      - name: Prepare podcast site (gh-pages branch)
+        run: |
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git clone --depth 1 --branch gh-pages "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" site
+          else
+            mkdir site
+          fi
+
       - name: Build and publish
         run: |
           ARGS=""
@@ -62,6 +70,21 @@ jobs:
             if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           fi
           python -m src.main $ARGS
+
+      - name: Publish podcast feed (gh-pages)
+        run: |
+          cd site
+          if [ ! -f feed.xml ]; then echo "No podcast feed produced this run; nothing to publish."; exit 0; fi
+          if [ ! -d .git ]; then
+            git init -q -b gh-pages
+            git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "No podcast changes."; exit 0; fi
+          git commit -q -m "Podcast episode $(date -u +%F)"
+          git push origin gh-pages
 
       - name: Upload artifacts (logs, scripts, MP4s) - kept 7 days
         if: always()

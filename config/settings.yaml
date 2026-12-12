@@ -54,6 +54,14 @@ quality:
   min_minutes: 1      # lowered so a short single-story digest isn't flagged and held as PRIVATE
   max_minutes: 21
 
+podcast:                           # audio episode + RSS feed for Spotify (hosted on GitHub Pages, gh-pages branch)
+  enabled: true
+  title: cybernews
+  description: "Daily verified cybersecurity news: vulnerabilities, breaches and threats, explained briefly."
+  author: cybernews
+  base_url: https://sreepedia7733-del.github.io/Cyber-news-digest-
+  site_dir: site
+
 youtube:
   category_id: "28"                # Science & Technology
   base_tags: [cybersecurity, infosec, "cyber news", "daily cybersecurity", vulnerability, ransomware, "threat intelligence"]
