@@ -54,6 +54,18 @@ quality:
   min_minutes: 1      # lowered so a short single-story digest isn't flagged and held as PRIVATE
   max_minutes: 21
 
+threat:                            # weekly threat-actor report (every Sunday): python -m src.threat.report
+  brand: "WEEKLY THREAT ACTOR REPORT"
+  window_hours: 168                # last 7 days of vendor/government research
+  min_actors: 1
+  max_actors: 6                    # keeps the video ~10-14 min and LLM calls low
+  articles_per_actor: 3
+  max_chars_per_article: 3000
+  publish_time_ist: "06:00"
+  min_minutes: 2
+  max_minutes: 25
+  base_tags: [cybersecurity, "threat actors", "threat intelligence", APT, ransomware, "weekly report"]
+
 podcast:                           # audio episode + RSS feed for Spotify (hosted on GitHub Pages, gh-pages branch)
   enabled: true
   title: cybernews

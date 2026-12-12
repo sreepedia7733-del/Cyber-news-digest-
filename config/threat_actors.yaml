@@ -1,0 +1,34 @@
+# Threat actors tracked by the weekly report (python -m src.threat.report).
+# name    -> how the group is shown in the video
+# aliases -> other vendor names; an article matches if its title (or its summary, mentioned twice) names any of them
+# Add/remove groups freely. Avoid very generic words (e.g. "Snake", "Play") because they match unrelated articles.
+actors:
+  - {name: "APT28 (Fancy Bear)",        aliases: [APT28, Fancy Bear, Forest Blizzard, Fighting Ursa, Sofacy, STRONTIUM]}
+  - {name: "APT29 (Midnight Blizzard)", aliases: [APT29, Cozy Bear, Midnight Blizzard, Nobelium, The Dukes]}
+  - {name: "Sandworm (APT44)",          aliases: [Sandworm, APT44, Seashell Blizzard, Voodoo Bear]}
+  - {name: "Turla",                     aliases: [Turla, Secret Blizzard, Venomous Bear]}
+  - {name: "Gamaredon",                 aliases: [Gamaredon, Aqua Blizzard, Armageddon APT]}
+  - {name: "Star Blizzard",             aliases: [Star Blizzard, COLDRIVER, Callisto]}
+  - {name: "Lazarus Group",             aliases: [Lazarus, Hidden Cobra, Diamond Sleet, TraderTraitor, APT38, Bluenoroff, Andariel]}
+  - {name: "Kimsuky",                   aliases: [Kimsuky, APT43, Emerald Sleet, Velvet Chollima, Thallium]}
+  - {name: "Volt Typhoon",              aliases: [Volt Typhoon, Bronze Silhouette, Vanguard Panda]}
+  - {name: "Salt Typhoon",              aliases: [Salt Typhoon, GhostEmperor, FamousSparrow, UNC2286]}
+  - {name: "APT41",                     aliases: [APT41, Winnti, Brass Typhoon, Wicked Panda]}
+  - {name: "APT10",                     aliases: [APT10, menuPass, Stone Panda, Cloud Hopper]}
+  - {name: "Mustang Panda",             aliases: [Mustang Panda, Earth Preta, RedDelta, TA416]}
+  - {name: "MuddyWater",                aliases: [MuddyWater, Mango Sandstorm, Seedworm, Static Kitten]}
+  - {name: "OilRig (APT34)",            aliases: [OilRig, APT34, Helix Kitten]}
+  - {name: "Charming Kitten (APT35)",   aliases: [Charming Kitten, APT35, Mint Sandstorm, Phosphorus]}
+  - {name: "Scattered Spider",          aliases: [Scattered Spider, UNC3944, Octo Tempest, Muddled Libra]}
+  - {name: "ShinyHunters",              aliases: [ShinyHunters, "Scattered LAPSUS$ Hunters"]}
+  - {name: "LAPSUS$",                   aliases: ["LAPSUS$", Strawberry Tempest]}
+  - {name: "FIN7",                      aliases: [FIN7, Carbon Spider]}
+  - {name: "LockBit",                   aliases: [LockBit]}
+  - {name: "ALPHV / BlackCat",          aliases: [ALPHV, BlackCat]}
+  - {name: "Cl0p",                      aliases: [Cl0p, Clop, TA505]}
+  - {name: "Black Basta",               aliases: [Black Basta, BlackBasta]}
+  - {name: "Akira",                     aliases: [Akira ransomware, Akira]}
+  - {name: "Qilin",                     aliases: [Qilin, Agenda ransomware]}
+  - {name: "RansomHub",                 aliases: [RansomHub]}
+  - {name: "Rhysida",                   aliases: [Rhysida]}
+  - {name: "Medusa",                    aliases: [Medusa ransomware, MedusaLocker]}
