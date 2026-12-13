@@ -9,6 +9,10 @@ on:
         description: "Build everything but do NOT upload"
         type: boolean
         default: true
+      resume:
+        description: "Continue today's unfinished run from the Google Sheet checkpoint instead of gathering news again"
+        type: boolean
+        default: false
 
 permissions:
   contents: write              # lets the job commit state/published.json (also keeps the repo 'active')
@@ -39,6 +43,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # "Re-run failed jobs" keeps the run id and raises run_attempt. The stories come back from the Google Sheet
+      # checkpoint; this brings back the finished video and subtitles so they are not rendered again.
+      - name: Restore the earlier attempt's output
+        if: github.run_attempt > 1
+        uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: digest-out-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: digest-out-${{ github.run_id }}-
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -68,7 +82,10 @@ jobs:
           ARGS=""
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+            if [ "${{ inputs.resume }}" = "true" ]; then ARGS="$ARGS --resume"; fi
           fi
+          # a rerun of a failed run continues where the last attempt stopped
+          if [ "${{ github.run_attempt }}" -gt 1 ]; then ARGS="$ARGS --resume"; fi
           python -m src.main $ARGS
 
       - name: Publish podcast feed (gh-pages)
@@ -85,6 +102,14 @@ jobs:
           if git diff --cached --quiet; then echo "No podcast changes."; exit 0; fi
           git commit -q -m "Podcast episode $(date -u +%F)"
           git push origin gh-pages
+
+      - name: Keep this attempt's output for a rerun
+        if: failure()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: out
+          key: digest-out-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload artifacts (logs, scripts, MP4s) - kept 7 days
         if: always()

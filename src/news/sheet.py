@@ -14,11 +14,15 @@ Nothing here may break the pipeline: from_env() returns None when not configured
 """
 import json
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from ..utils import env, log
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
+CKPT_TAB = "Checkpoint"
+CKPT_HEADERS = ["date", "kind", "token", "part", "total", "data"]
+CKPT_LAST = chr(ord("A") + len(CKPT_HEADERS) - 1)
+CKPT_CHUNK = 40_000          # characters per cell (Sheets allows 50,000)
 TAB = "Gathered"
 HEADERS = ["date", "story_id", "title", "url", "source", "published", "cves", "kev", "status", "importance",
            "review_notes", "summary", "update_of", "update_summary", "in_video", "updates_log"]
@@ -154,3 +158,77 @@ class SheetStore:
 
     def mark_used(self, day: str, ids: list[str]) -> None:
         self.update_many(day, [(i, {"status": "used", "in_video": "yes"}) for i in ids])
+
+    # ------------------------------------------------------------ run checkpoint (so a rerun can resume)
+    # Tab "Checkpoint": date, kind, token, part, total, data.  kind: stories | upload | done.
+    # "stories" holds the finished, reviewed and scripted stories as JSON (split over several cells, a Sheets cell
+    # holds at most 50,000 characters). "upload" holds the YouTube receipt, "done" marks a run that finished.
+    def _ensure_ckpt_tab(self) -> None:
+        if getattr(self, "_ckpt_ready", False):
+            return
+        meta = self._call("GET", self.base, params={"fields": "sheets.properties.title"})
+        if CKPT_TAB not in [s["properties"]["title"] for s in meta.get("sheets", [])]:
+            self._call("POST", f"{self.base}:batchUpdate",
+                       json={"requests": [{"addSheet": {"properties": {"title": CKPT_TAB}}}]})
+        head = self._call("GET", f"{self.base}/values/{CKPT_TAB}!A1:{CKPT_LAST}1").get("values", [])
+        if not head or head[0][:len(CKPT_HEADERS)] != CKPT_HEADERS:
+            self._call("PUT", f"{self.base}/values/{CKPT_TAB}!A1:{CKPT_LAST}1",
+                       params={"valueInputOption": "RAW"}, json={"values": [CKPT_HEADERS]})
+        self._ckpt_ready = True
+
+    def _ckpt_append(self, rows: list[list]) -> None:
+        self._call("POST", f"{self.base}/values/{CKPT_TAB}!A:{CKPT_LAST}:append",
+                   params={"valueInputOption": "RAW", "insertDataOption": "INSERT_ROWS"}, json={"values": rows})
+
+    def save_checkpoint(self, day: str, stories: list[dict], validation_issues: list[str]) -> dict:
+        """Store the finished stories. Returns {"token", "date", "upload": None} for the rest of this run."""
+        self._ensure_ckpt_tab()
+        token = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+        blob = json.dumps({"stories": stories, "validation_issues": validation_issues},
+                          ensure_ascii=False, default=str)
+        parts = [blob[i:i + CKPT_CHUNK] for i in range(0, len(blob), CKPT_CHUNK)] or [""]
+        self._ckpt_append([[day, "stories", token, i, len(parts), p] for i, p in enumerate(parts)])
+        log.info("Google Sheet: saved run checkpoint %s (%d stories, %d cells)", token, len(stories), len(parts))
+        return {"token": token, "date": day, "upload": None}
+
+    def save_upload(self, day: str, token: str, receipt: dict) -> None:
+        self._ensure_ckpt_tab()
+        self._ckpt_append([[day, "upload", token, 0, 1, json.dumps(receipt)]])
+
+    def mark_checkpoint_done(self, day: str, token: str) -> None:
+        self._ensure_ckpt_tab()
+        self._ckpt_append([[day, "done", token, 0, 1, ""]])
+
+    def load_checkpoint(self, max_age_days: int = 3) -> dict | None:
+        """The newest saved run that has not finished, or None (then the run starts from the beginning).
+        Returns {"token", "date", "stories", "validation_issues", "upload"}."""
+        self._ensure_ckpt_tab()
+        days = self._call("GET", f"{self.base}/values/{CKPT_TAB}!A2:A").get("values", [])
+        cutoff = (date.today() - timedelta(days=max_age_days)).isoformat()
+        first = next((i for i, r in enumerate(days) if r and r[0] >= cutoff), None)   # rows are in date order
+        if first is None:
+            return None
+        rows = self._call("GET", f"{self.base}/values/{CKPT_TAB}!A{first + 2}:{CKPT_LAST}").get("values", [])
+        rows = [list(r) + [""] * (len(CKPT_HEADERS) - len(r)) for r in rows]
+        stories: dict[str, dict] = {}          # token -> {"date", "total", "parts": {i: text}}
+        order, done, uploads = [], set(), {}
+        for day, kind, token, part, total, data in rows:
+            if kind == "stories":
+                if token not in stories:
+                    stories[token] = {"date": day, "total": int(total), "parts": {}}
+                    order.append(token)
+                stories[token]["parts"][int(part)] = data
+            elif kind == "done":
+                done.add(token)
+            elif kind == "upload":
+                uploads[token] = json.loads(data)
+        for token in reversed(order):          # newest first
+            c = stories[token]
+            if len(c["parts"]) != c["total"]:
+                continue                       # an interrupted save: ignore it, try the one before
+            if token in done:
+                return None                    # the newest run already finished, nothing to resume
+            payload = json.loads("".join(c["parts"][i] for i in range(c["total"])))
+            return {"token": token, "date": c["date"], "stories": payload["stories"],
+                    "validation_issues": payload.get("validation_issues", []), "upload": uploads.get(token)}
+        return None
