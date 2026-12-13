@@ -6,9 +6,9 @@ Flow
   2. Every URL must also appear in the search tool's citations/sources, so invented links are dropped.
   3. Each link is opened and its article text is extracted. That text is what the writer summarises and what
      the Gemini cross-check verifies against, so the narration is grounded in the linked article itself.
-  4. Stories are returned in the same dict shape the RSS pipeline produces.
+  4. Stories are returned as dicts in the shape the review and script stages expect.
 
-Any failure raises GatherError; main.py then falls back to the RSS feeds.
+Any failure raises GatherError; main.py logs it and the run ends at the min_stories check if nothing was gathered.
 """
 import hashlib
 import json

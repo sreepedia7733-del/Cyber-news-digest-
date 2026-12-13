@@ -1,6 +1,6 @@
 # Daily Cybersecurity Digest (free, cloud-only)
 
-GitHub Actions pipeline: RSS news -> dedupe/verify/rank -> Gemini English scripts (source fact-checked) ->
+GitHub Actions pipeline: ChatGPT news research -> dedupe/verify/rank -> Gemini English scripts (source fact-checked) ->
 edge-tts voices -> animated HTML scenes -> ffmpeg MP4 -> YouTube private upload with `publishAt` 06:00 IST.
 Produces **one English video per day**. Tamil translation, Tamil video generation and Telegram notifications have been removed. Gmail is the only notification channel.
 
@@ -22,12 +22,12 @@ Produces **one English video per day**. Tamil translation, Tamil video generatio
 5. **API audit**: uploads from unaudited API projects are locked private. Submit the YouTube API Services audit
    form early (it can take weeks). Until approved, the videos upload but you must publish manually.
 6. **Optional**: add royalty-free background music as `assets/music.mp3`.
-7. Review `config/feeds.yaml` (some feed URLs, e.g. CERT-In, may need updating) and `config/settings.yaml`.
+7. Review `config/settings.yaml`.
 
 ## News collection
 The collection stage (`src/news/gpt_gather.py`) runs ChatGPT web research under the instructions in
 `config/cyber_news_instructions.md`: previous calendar day in IST, authoritative sources, verification rules and India
-coverage. Edit that file to change how stories are researched. RSS feeds still top up if too few stories come back.
+coverage. Edit that file to change how stories are researched. There is no RSS fallback: if the research step fails, the run ends at the `min_stories` check and the failure email is sent.
 
 ## Testing
 Actions -> *Daily Cybersecurity Digest* -> **Run workflow** with `dry_run = true`. Download the artifact and check:
@@ -38,12 +38,8 @@ Repeat 3-5 days. Then run once with `dry_run = false`, confirm the private video
 YouTube Studio, then leave the cron on.
 
 ## Behaviour and safeguards
-- New stories are deduplicated against published URLs/CVEs. Previously published stories are monitored for 30 days;
-  recent related feed items are matched by URL, shared CVE or strong title similarity, then Gemini screens for a
-  material development. Accepted follow-ups pass through the existing source-grounded script fact-check and are
-  included in the next day's digest; previous YouTube videos are never edited.
-- Follow-up monitoring is limited by the configured RSS feeds and their update metadata. A missing RSS update or
-  a story reported with no recognizable URL/CVE/title overlap may not be detected.
+- Gemini reviews the gathered stories against previously published ones (state/published.json), drops duplicates and
+  marks genuine developments as follow-ups. Previous YouTube videos are never edited.
 - Story rejected (fail closed) if the LLM fact-check fails, a CVE ID is not found in NVD/source. If fewer than `min_stories` pass, no video is made and the workflow failure email is sent.
 - Gmail daily reports are sent after successful pipeline completion. GitHub Actions sends a failure email for failed
   runs, including validation, rendering and YouTube upload failures. Configure Gmail with a Google App Password.

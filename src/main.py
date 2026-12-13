@@ -10,7 +10,6 @@ from .ai import scripts
 from .ai.scripts import StoryRejected
 from .ai import llm
 from .audio import tts
-from .news.fetch import get_followup_candidates, get_top_stories
 from .news.gpt_gather import gather_with_chatgpt
 from .news.sheet import SheetStore
 from .podcast import publish as podcast
@@ -103,57 +102,15 @@ def main() -> int:
     state = load_state()
 
     try:
-        # First look for developments to stories published during the previous 30 days.
-        followup_candidates = get_followup_candidates(cfg, state)
-        followups, followup_urls = [], set()
+        # Collection: ChatGPT researches the news under config/cyber_news_instructions.md.
         validation_issues = []
-        for candidate in followup_candidates:
-            followup_urls.add(candidate["canonical_url"])
-            try:
-                verdict = scripts.validate_followup(candidate)
-                if not verdict.get("material_update"):
-                    log.info("FOLLOW-UP REJECTED (%s): %s", verdict.get("reason", "not material"), candidate["title"][:80])
-                    continue
-                item = {
-                    "id": candidate["story_id"], "title": candidate["title"], "url": candidate["url"],
-                    "source": candidate["source"], "published_label": candidate["published_label"],
-                    "sources": [{"name": candidate["source"], "url": candidate["url"],
-                                 "published_label": candidate["published_label"]}],
-                    "cves": candidate["cves"], "cvss": None, "epss": None, "kev": False,
-                    "score": 0, "text": candidate["text"], "all_urls": candidate["all_urls"],
-                    "is_followup": True, "previous_story_id": candidate["story_id"],
-                    "previous_title": candidate["previous_title"],
-                    "update_summary": verdict.get("update_summary", "Verified development"),
-                }
-                item["en"] = scripts.build_story_en(item)
-                followups.append(item)
-                log.info("FOLLOW-UP ACCEPTED: %s -> %s", candidate["previous_title"][:55], candidate["title"][:70])
-            except StoryRejected as ex:
-                issue = f"Follow-up validation rejected '{candidate['title'][:80]}': {ex}"
-                validation_issues.append(issue)
-                log.warning("%s", issue)
-            except llm.LLMUnavailable as ex:
-                issue = f"LLM unavailable during follow-ups, skipping the rest: {str(ex)[:300]}"
-                validation_issues.append(issue)
-                log.error("%s", issue)
-                break
-            except Exception as ex:
-                issue = f"Follow-up failed '{candidate['title'][:80]}': {type(ex).__name__}: {str(ex)[:200]}"
-                validation_issues.append(issue)
-                log.exception("%s", issue)
-
-        # Give priority to follow-ups, but preserve slots for genuinely new stories.
-        followups = followups[:cfg["news"]["max_stories"]]
         candidates = []
-        if cfg["news"].get("gatherer", "chatgpt") == "chatgpt":
-            try:
-                candidates = gather_with_chatgpt(cfg, state, exclude_urls=followup_urls)
-            except Exception as ex:
-                log.warning("ChatGPT gathering failed (%s); using RSS feeds instead", str(ex)[:300])
-        rss = get_top_stories(cfg, state, exclude_urls=followup_urls) \
-            if len(candidates) < cfg["news"]["max_stories"] * 2 else []
-        have = {c["url"] for c in candidates}
-        candidates += [s for s in rss if s["url"] not in have]    # RSS tops up if ChatGPT returned too few
+        try:
+            candidates = gather_with_chatgpt(cfg, state)
+        except Exception as ex:
+            issue = f"News gathering failed: {type(ex).__name__}: {str(ex)[:300]}"
+            validation_issues.append(issue)
+            log.error("%s", issue)
 
         # ---- Stage 1 done: save everything that was gathered to the Google Sheet (before any review)
         today = d.isoformat()
@@ -168,7 +125,7 @@ def main() -> int:
 
         # ---- Mail the gathered news ("news today") straight after collection, before any review
         try:
-            notify.send_news_today(today, followups, candidates, dry_run=args.dry_run)
+            notify.send_news_today(today, candidates, dry_run=args.dry_run)
         except Exception as ex:
             log.warning("News-today email failed (%s); continuing", str(ex)[:200])
 
@@ -184,7 +141,7 @@ def main() -> int:
                      for k, v in state.get("stories", {}).items() if k not in known and v.get("title")]
         candidates = review.review_candidates(candidates, previous, cfg, sheet, today)
         # ---- Stage 3 (below): Gemini summarises the reviewed stories into the day's script
-        stories = list(followups)
+        stories = []
         for s in candidates:
             if len(stories) >= cfg["news"]["max_stories"]:
                 break

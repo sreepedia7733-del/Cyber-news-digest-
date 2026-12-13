@@ -3,15 +3,10 @@ publish_time_ist: "06:00"
 languages: [en]          # English-only output
 
 news:
-  window_hours: 24
-  window_hours_monday: 36
   candidates: 14        # stories fetched in full + enriched before final ranking
   max_stories: 7
   min_stories: 1
   max_article_chars: 6000
-  followup_days: 30
-  followup_window_hours: 36   # catches feed entries updated since the previous daily run
-  gatherer: chatgpt           # chatgpt = OpenAI web search finds the stories (RSS tops up); rss = feeds only
   gpt_search_models: [gpt-6.2-astra]   # a web-search capable model your OpenAI key can use
   gpt_candidates: 14          # stories ChatGPT is asked for
   gpt_timeout_seconds: 300    # the research pass follows config/cyber_news_instructions.md and takes longer

@@ -38,7 +38,7 @@ def send(text: str, subject: str = "Cyber Digest daily report") -> None:
     send_email(subject, text)
 
 
-def send_news_today(day: str, followups: list, candidates: list, dry_run: bool = False) -> bool:
+def send_news_today(day: str, candidates: list, dry_run: bool = False) -> bool:
     """Email the news gathered for the day, right after the collection stage (before any review)."""
     def block(i: int, s: dict) -> str:
         lines = [f"{i}. {s['title']}",
@@ -53,11 +53,8 @@ def send_news_today(day: str, followups: list, candidates: list, dry_run: bool =
         lines.append("   " + s["url"])
         return "\n".join(lines)
 
-    parts = [f"Cyber news gathered for {day}: {len(candidates)} new, {len(followups)} follow-up(s).",
+    parts = [f"Cyber news gathered for {day}: {len(candidates)} stories.",
              "These are collected candidates; the review and fact-check stages have not run yet."]
-    if followups:
-        parts.append("\nFOLLOW-UPS TO EARLIER STORIES")
-        parts += [block(i, f) + f"\n   Update: {f.get('update_summary', '')}" for i, f in enumerate(followups, 1)]
     parts.append("\nNEWS TODAY")
     parts += [block(i, c) for i, c in enumerate(candidates, 1)] or ["(nothing was gathered)"]
     subject = f"News today - Cyber Digest {day}" + (" (dry run)" if dry_run else "")
