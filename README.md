@@ -24,6 +24,11 @@ Produces **one English video per day**. Tamil translation, Tamil video generatio
 6. **Optional**: add royalty-free background music as `assets/music.mp3`.
 7. Review `config/feeds.yaml` (some feed URLs, e.g. CERT-In, may need updating) and `config/settings.yaml`.
 
+## News collection
+The collection stage (`src/news/gpt_gather.py`) runs ChatGPT web research under the instructions in
+`config/cyber_news_instructions.md`: previous calendar day in IST, authoritative sources, verification rules and India
+coverage. Edit that file to change how stories are researched. RSS feeds still top up if too few stories come back.
+
 ## Testing
 Actions -> *Daily Cybersecurity Digest* -> **Run workflow** with `dry_run = true`. Download the artifact and check:
 - `out/<date>/run.log`: accepted/rejected stories, fact-check issues, narration length.

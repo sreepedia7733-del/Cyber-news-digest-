@@ -1,7 +1,8 @@
 """Gather today's top cyber stories with ChatGPT (OpenAI Responses API + web_search), then open each link.
 
 Flow
-  1. ChatGPT searches the web and returns candidate stories as JSON (title, url, source, date).
+  1. ChatGPT, following config/cyber_news_instructions.md (previous IST day, sources, verification rules),
+     searches the web and returns candidate stories as JSON (title, url, source, dates, category, status).
   2. Every URL must also appear in the search tool's citations/sources, so invented links are dropped.
   3. Each link is opened and its article text is extracted. That text is what the writer summarises and what
      the Gemini cross-check verifies against, so the narration is grounded in the linked article itself.
@@ -14,11 +15,13 @@ import json
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
-from ..utils import env, log
+from ..utils import ROOT, env, log
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/124.0 Safari/537.36")
@@ -36,35 +39,63 @@ def _canon(url: str) -> str:
 
 
 # ---------------------------------------------------------------- 1. ask ChatGPT
+INSTRUCTIONS_FILE = ROOT / "config" / "cyber_news_instructions.md"
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def _instructions() -> str:
+    """The cybersecurity news researcher instructions (config/cyber_news_instructions.md)."""
+    try:
+        return INSTRUCTIONS_FILE.read_text(encoding="utf-8")
+    except OSError as ex:
+        raise GatherError(f"cannot read {INSTRUCTIONS_FILE}: {ex}")
+
+
+def _window() -> tuple[str, str]:
+    """Previous calendar day in IST, as the instructions require."""
+    day = datetime.now(IST).date() - timedelta(days=1)
+    return day.strftime("%A %d %B %Y"), day.isoformat()
+
+
 def _prompt(n: int) -> str:
-    today = datetime.now(timezone.utc).strftime("%d %B %Y")
-    return f"""Today is {today} (UTC). Search the web for the {n} most important cybersecurity news stories from the
-last 24 to 36 hours. Prioritise: actively exploited vulnerabilities (CISA KEV), critical patches, major data
-breaches, ransomware and nation-state campaigns, and significant policy or law changes.
+    now = datetime.now(IST)
+    label, iso = _window()
+    return f"""Activate the cybersecurity news researcher for this run.
 
-Rules:
-- Each story must come from a page you actually opened. Prefer the primary source (CISA, vendor advisory,
-  regulator) or a reputable outlet (BleepingComputer, The Hacker News, SecurityWeek, Dark Reading, Krebs,
-  The Record, Ars Technica, Reuters).
-- One story per event; no duplicates, no opinion pieces, no vendor marketing.
-- Use the exact article URL, not a homepage or search page.
+Current date/time: {now.strftime("%A %d %B %Y, %H:%M")} IST (UTC+05:30).
+Reporting date: {label}. Reporting window: {iso} 00:00:00 to {iso} 23:59:59 IST.
 
-Return ONLY a JSON array, no prose, no markdown fences:
-[{{"title": "...", "url": "https://...", "source": "outlet name", "published": "YYYY-MM-DD"}}]"""
+This run is the COLLECTION stage of an automated pipeline, so the report format in the instructions is replaced by
+the output contract below. Everything else in the instructions (reporting window, coverage including India,
+sources, verification, selection and quality control) applies in full.
+
+Research and verify roughly 10-20 candidates, then return up to {n} verified candidate stories, best first.
+Never add a story just to reach {n}; fewer is correct when fewer pass verification.
+Every story must come from a page you actually opened. Use the exact article or advisory URL, never a homepage
+or search page; prefer the original source (advisory, vendor disclosure, regulator, researcher report).
+An older incident is allowed only as a follow-up with a verified material update inside the window.
+
+Return ONLY a JSON array, no prose, no markdown fences. Each item:
+{{"title": "factual headline", "url": "https://...", "source": "outlet or organisation",
+  "published": "YYYY-MM-DD (original publication date)", "incident_date": "YYYY-MM-DD or null",
+  "updated": "YYYY-MM-DD or null (latest material update)",
+  "category": "Vulnerability | Zero-day | Ransomware | Data Breach | Malware | APT | Threat Intelligence | Security Advisory | Security Research | India Cybersecurity",
+  "source_status": "Official confirmation | Vendor/researcher finding | Independent reporting | Threat-actor claim | Unverified",
+  "is_followup": false}}"""
 
 
-def _call_openai(cfg: dict, prompt: str) -> dict:
+def _call_openai(cfg: dict, prompt: str, instructions: str) -> dict:
     news = cfg.get("news", {})
     llm_cfg = cfg.get("llm", {})
     models = list(news.get("gpt_search_models") or llm_cfg.get("openai_search_models") or ["gpt-6.2-astra"])
     extra = list(llm_cfg.get("openai_models") or [])
     models += [m for m in extra if m not in models]
-    timeout = float(news.get("gpt_timeout_seconds", 150))
+    timeout = float(news.get("gpt_timeout_seconds", 300))
     url = llm_cfg.get("openai_responses_url", "https://api.openai.com/v1/responses")
     headers = {"Authorization": f"Bearer {env('OPENAI_API_KEY')}", "Content-Type": "application/json"}
     last = None
     for model in models:
-        body = {"model": model, "input": prompt,
+        body = {"model": model, "instructions": instructions, "input": prompt,
                 "tools": [{"type": "web_search", "search_context_size": news.get("gpt_search_context", "medium")}],
                 "include": ["web_search_call.action.sources"]}
         for attempt in range(2):
@@ -183,7 +214,7 @@ def gather_with_chatgpt(cfg: dict, state: dict, exclude_urls=()) -> list[dict]:
         raise GatherError("OPENAI_API_KEY not set")
     want = int(news.get("max_stories", 7))
     pool = int(news.get("gpt_candidates", want * 2))
-    resp = _call_openai(cfg, _prompt(pool))
+    resp = _call_openai(cfg, _prompt(pool), _instructions())
     text, allowed = _extract(resp)
     items = _parse_items(text)
     log.info("ChatGPT returned %d candidate stories (%d URLs retrieved by search)", len(items), len(allowed))
@@ -225,6 +256,8 @@ def gather_with_chatgpt(cfg: dict, state: dict, exclude_urls=()) -> list[dict]:
             "cves": cves, "cvss": None, "epss": None,
             "kev": bool(kev and any(c in kev for c in cves)),
             "score": 100 - len(stories), "text": body, "all_urls": [url],
+            "category": str(it.get("category") or ""), "source_status": str(it.get("source_status") or ""),
+            "incident_date": it.get("incident_date"), "updated": it.get("updated"),
         })
         if len(stories) >= pool:
             break

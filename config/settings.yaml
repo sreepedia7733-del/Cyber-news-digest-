@@ -14,6 +14,7 @@ news:
   gatherer: chatgpt           # chatgpt = OpenAI web search finds the stories (RSS tops up); rss = feeds only
   gpt_search_models: [gpt-6.2-astra]   # a web-search capable model your OpenAI key can use
   gpt_candidates: 14          # stories ChatGPT is asked for
+  gpt_timeout_seconds: 300    # the research pass follows config/cyber_news_instructions.md and takes longer
   max_age_days: 3
   review_max: 16              # stories Gemini reviews per run
 

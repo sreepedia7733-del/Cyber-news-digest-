@@ -166,6 +166,12 @@ def main() -> int:
             log.warning("Google Sheet save failed (%s); continuing without it", str(ex)[:200])
             sheet = None
 
+        # ---- Mail the gathered news ("news today") straight after collection, before any review
+        try:
+            notify.send_news_today(today, followups, candidates, dry_run=args.dry_run)
+        except Exception as ex:
+            log.warning("News-today email failed (%s); continuing", str(ex)[:200])
+
         # ---- Stage 2: Gemini reviews and cross-checks the gathered news against previous news
         previous = []
         try:
