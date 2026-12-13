@@ -99,6 +99,7 @@ jobs:
             out/**/*/*.srt
             out/**/*/*.mp4
             out/**/*/thumb.png
+            out/**/*/thumb.jpg
           retention-days: 7
 
       - name: Commit state (dedupe memory + keep-alive)

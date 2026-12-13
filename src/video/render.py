@@ -1,4 +1,5 @@
 """Render scenes -> animated clips -> joined MP4 with burned subtitles, music and loudness normalisation."""
+import base64
 import shutil
 from pathlib import Path
 
@@ -30,7 +31,7 @@ def _scene_clip(page, scene, lang, date_label, audio, dur, wd: Path, idx: int, c
 
 
 def render_video(scenes, audio_paths, durations, lang, date_label, wd: Path, srt_path: Path, out_mp4: Path,
-                 thumb_headline: str, thumb_severity: str | None) -> Path:
+                 thumb_headline: str, thumb_severity: str | None, thumb_bg: Path | None = None) -> Path:
     from playwright.sync_api import sync_playwright
     cfg = settings()
     v = cfg["video"]
@@ -61,9 +62,17 @@ def render_video(scenes, audio_paths, durations, lang, date_label, wd: Path, srt
                         pass
                     page = new_page()
         tpage = browser.new_page(viewport={"width": 1280, "height": 720})
-        tpage.set_content(thumbnail_html(lang, date_label, thumb_headline, thumb_severity), wait_until="load")
+        bg_uri = None
+        if thumb_bg and Path(thumb_bg).exists():
+            bg_uri = "data:image/jpeg;base64," + base64.b64encode(Path(thumb_bg).read_bytes()).decode()
+        tpage.set_content(thumbnail_html(lang, date_label, thumb_headline, thumb_severity, bg_uri), wait_until="load")
         tpage.evaluate("document.fonts.ready")
-        tpage.screenshot(path=str(wd / "thumb.png"))
+        if bg_uri:
+            thumb_path = wd / "thumb.jpg"
+            tpage.screenshot(path=str(thumb_path), type="jpeg", quality=88)
+        else:
+            thumb_path = wd / "thumb.png"
+            tpage.screenshot(path=str(thumb_path))
         browser.close()
 
     (wd / "list.txt").write_text("".join(f"file '{c.name}'\n" for c in clips))
@@ -87,4 +96,4 @@ def render_video(scenes, audio_paths, durations, lang, date_label, wd: Path, srt
     for c in clips:
         c.unlink(missing_ok=True)
     (wd / "joined.mp4").unlink(missing_ok=True)
-    return wd / "thumb.png"
+    return thumb_path

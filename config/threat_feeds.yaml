@@ -1,0 +1,11 @@
+# Extra vendor / government research feeds for the weekly threat-actor report.
+# These are added to config/feeds.yaml. A feed that fails is skipped with a warning in the run log,
+# so if one stops working just fix or remove its URL here.
+feeds:
+  - {name: "Microsoft Security Blog",  url: "https://www.microsoft.com/en-us/security/blog/feed/", primary: true}
+  - {name: "Google Threat Intelligence", url: "https://cloudblog.withgoogle.com/topics/threat-intelligence/rss/", primary: true}
+  - {name: "ESET WeLiveSecurity",      url: "https://www.welivesecurity.com/en/rss/feed/", primary: true}
+  - {name: "Securelist (Kaspersky)",   url: "https://securelist.com/feed/", primary: true}
+  - {name: "Unit 42",                  url: "https://unit42.paloaltonetworks.com/feed/", primary: true}
+  - {name: "Check Point Research",     url: "https://research.checkpoint.com/feed/", primary: true}
+  - {name: "The Record",               url: "https://therecord.media/feed"}
