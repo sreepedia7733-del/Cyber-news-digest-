@@ -26,6 +26,8 @@ llm:
   min_interval_seconds: 5          # free-tier rate-limit friendly
   # openai_models: [your-model]    # optional; if empty/unavailable the code lists the key's models and picks one
   # openrouter_models: [vendor/model]   # default openrouter/auto; pin a model for a more independent fact-check
+  # cloudflare_models: ["@cf/meta/llama-3.1-8b-instruct"]   # Workers AI; free tier = 10,000 Neurons/day, keep to small models
+  # cloudflare_max_tokens: 1500
   # roles (defaults shown): who does which job, in fallback order
   #   write  = summarise reviewed stories into scripts    review = verify/dedupe gathered stories
   #   check  = fact-check each script against its article

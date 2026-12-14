@@ -46,7 +46,7 @@ class _Fatal(RuntimeError):
     """Auth / unknown model / forbidden: will not fix itself during this run."""
 
 
-USAGE = {"gemini": 0, "perplexity": 0, "openai": 0, "openrouter": 0}   # calls served per provider (daily email)
+USAGE = {"gemini": 0, "perplexity": 0, "openai": 0, "openrouter": 0, "cloudflare": 0}   # calls served per provider (daily email)
 _cooldown: dict[tuple[str, str], float] = {}     # (provider, model) -> unix time it may be tried again
 _last_call = 0.0
 LONG_COOLDOWN = 6 * 3600                         # "for the rest of this run"
@@ -173,6 +173,42 @@ def _perplexity(prompt, system, json_mode, temperature, model) -> str:
     return re.sub(r"\[\d{1,2}\]", "", text) if json_mode else text
 
 
+def _cloudflare(prompt, system, json_mode, temperature, model) -> str:
+    """Cloudflare Workers AI (REST). Free tier = 10,000 Neurons/day shared across models, so it is used for the
+    short 'review' jobs first and as a last resort elsewhere. JSON is requested in the prompt (small free models
+    do not all support response_format); generate_json strips fences and retries on bad JSON."""
+    cfg = settings()["llm"]
+    account = env("CLOUDFLARE_ACCOUNT_ID")
+    if json_mode:
+        prompt += "\n\nRespond with ONLY one valid JSON object. No prose, no markdown fences."
+    msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+    r = requests.post(
+        f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{model}",
+        headers={"Authorization": f"Bearer {env('CLOUDFLARE_API_TOKEN')}", "Content-Type": "application/json"},
+        json={"messages": msgs, "temperature": temperature,
+              "max_tokens": int(cfg.get("cloudflare_max_tokens", 1500))}, timeout=_timeout())
+    body = r.text[:300]
+    # Out of the daily free Neurons: will not recover until 00:00 UTC, so park it for this run.
+    if "daily free allocation" in r.text or '"code":4006' in r.text.replace(" ", ""):
+        raise _Fatal(f"Cloudflare daily free allocation exhausted: {body}")
+    if r.status_code in (429, 500, 502, 503, 504):
+        raise _Retryable(f"Cloudflare retryable {r.status_code}: {body}", _retry_after(r))
+    if r.status_code in (400, 401, 403, 404):
+        raise _Fatal(f"Cloudflare HTTP {r.status_code}: {body}")
+    if not r.ok:
+        raise RuntimeError(f"Cloudflare HTTP {r.status_code}: {body}")
+    data = r.json()
+    if not data.get("success", True):
+        raise RuntimeError(f"Cloudflare error: {str(data.get('errors'))[:300]}")
+    result = data.get("result") or {}
+    text = result.get("response") if isinstance(result, dict) else None
+    if isinstance(text, (dict, list)):          # some models return already-parsed JSON
+        text = json.dumps(text)
+    if not text:
+        raise RuntimeError(f"Cloudflare returned no text: {body}")
+    return text
+
+
 _openai_ok_models: list[str] | None = None
 
 
@@ -290,6 +326,11 @@ def _try_provider(provider: str, cfg, prompt, system, json_mode, temperature) ->
     elif provider == "perplexity":
         models = list(cfg.get("perplexity_models") or ["sonar"])
         call = _perplexity
+    elif provider == "cloudflare":
+        models = list(cfg.get("cloudflare_models") or ["@cf/meta/llama-3.1-8b-instruct"])
+        call = _cloudflare
+    else:
+        raise RuntimeError(f"unknown provider {provider}")
     errors = []
     for model in models:
         if _cooling(provider, model):
@@ -306,9 +347,11 @@ def _try_provider(provider: str, cfg, prompt, system, json_mode, temperature) ->
 # ---------------------------------------------------------------- public API
 DEFAULT_ROLES = {
     # ChatGPT gathers (see news/gpt_gather.py); Gemini reviews + summarises; OpenAI fact-checks the script.
-    "write": ["gemini", "openai", "openrouter", "perplexity"],    # Gemini summarises the day's content
-    "review": ["gemini", "openrouter", "openai", "perplexity"],   # Gemini reviews what ChatGPT gathered
-    "check": ["openai", "openrouter", "gemini", "perplexity"],    # script fact-check by a different model family
+    # Cloudflare's free tier (10,000 Neurons/day) is small: it takes the short review jobs first so Gemini's quota
+    # is kept for drafting, and is only a last resort for the longer write/check jobs.
+    "write": ["gemini", "openai", "openrouter", "perplexity", "cloudflare"],    # Gemini summarises the day's content
+    "review": ["cloudflare", "gemini", "openrouter", "openai", "perplexity"],   # reviews what ChatGPT gathered
+    "check": ["openai", "openrouter", "gemini", "perplexity", "cloudflare"],    # script fact-check, different family
 }
 
 
@@ -317,10 +360,12 @@ def generate(prompt: str, system: str | None = None, json_mode: bool = False, te
     """Providers are tried in role order. Raises LLMUnavailable when nothing can serve the call."""
     cfg = settings()["llm"]
     keys = {"gemini": "GEMINI_API_KEY", "perplexity": "PERPLEXITY_API_KEY",
-            "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
+            "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY",
+            "cloudflare": "CLOUDFLARE_API_TOKEN"}
     order = (cfg.get("roles") or {}).get(role) or DEFAULT_ROLES.get(role) or cfg.get("provider_order") \
         or ["gemini", "perplexity"]
-    providers = [p for p in order if p in keys and (p == "gemini" or env(keys[p], required=False))]
+    providers = [p for p in order if p in keys and (p == "gemini" or env(keys[p], required=False))
+                 and (p != "cloudflare" or env("CLOUDFLARE_ACCOUNT_ID", required=False))]
     max_idle = float(cfg.get("max_wait_per_call_seconds", 90))
     errors: list[str] = []
     for round_ in range(2):
