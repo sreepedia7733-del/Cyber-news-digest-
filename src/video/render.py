@@ -30,7 +30,7 @@ def _scene_clip(page, scene, lang, date_label, audio, dur, wd: Path, idx: int, c
 
 
 def render_video(scenes, audio_paths, durations, lang, date_label, wd: Path, srt_path: Path, out_mp4: Path,
-                 thumb_headline: str, thumb_severity: str | None) -> Path:
+                 thumb_headline: str, thumb_severity: str | None, brand: str | None = None) -> Path:
     from playwright.sync_api import sync_playwright
     cfg = settings()
     v = cfg["video"]
@@ -61,7 +61,7 @@ def render_video(scenes, audio_paths, durations, lang, date_label, wd: Path, srt
                         pass
                     page = new_page()
         tpage = browser.new_page(viewport={"width": 1280, "height": 720})
-        tpage.set_content(thumbnail_html(lang, date_label, thumb_headline, thumb_severity), wait_until="load")
+        tpage.set_content(thumbnail_html(lang, date_label, thumb_headline, thumb_severity, brand), wait_until="load")
         tpage.evaluate("document.fonts.ready")
         tpage.screenshot(path=str(wd / "thumb.png"))
         browser.close()

@@ -14,6 +14,12 @@ ICONS = {
     "intro": '<path d="M50 8 L88 22 V50 C88 74 70 90 50 96 C30 90 12 74 12 50 V22 Z"/><path d="M34 52 l12 12 l22 -24"/>',
     "outro": '<path d="M50 8 L88 22 V50 C88 74 70 90 50 96 C30 90 12 74 12 50 V22 Z"/><rect x="36" y="46" width="28" height="22" rx="4"/><path d="M42 46 v-8 a8 8 0 0 1 16 0 v8"/>',
 }
+# weekly threat actor scenes reuse or extend the icon set
+ICONS["actor_profile"] = '<circle cx="50" cy="32" r="18"/><path d="M14 92 C14 64 32 56 50 56 C68 56 86 64 86 92 Z"/>'
+ICONS["actor_activity"] = ICONS["what_happened"]
+ICONS["actor_tactics"] = ('<circle cx="20" cy="22" r="9"/><circle cx="80" cy="22" r="9"/><circle cx="50" cy="78" r="9"/>'
+                          '<path d="M28 26 L72 26 M24 30 L46 70 M76 30 L54 70"/>')
+ICONS["actor_defense"] = ICONS["what_to_do"]
 
 CSS = """
 *{box-sizing:border-box;margin:0;padding:0}
@@ -67,7 +73,7 @@ def scene_html(scene: dict, lang: str, date_label: str) -> str:
     icon = ICONS.get(kind, ICONS["intro"])
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>{CSS}</style></head><body>
 <div class="grid"></div><div class="scan"></div>
-<div class="top"><div>{e(L["brand"])} · {e(date_label)}</div>{chip}</div>
+<div class="top"><div>{e(scene.get("brand") or L["brand"])} · {e(date_label)}</div>{chip}</div>
 {headline}<div class="title"><span>{e(scene["title"])}</span></div>
 <ul>{bullets}</ul>
 <div class="icon"><svg viewBox="0 0 100 100">{icon}</svg></div>
@@ -75,8 +81,9 @@ def scene_html(scene: dict, lang: str, date_label: str) -> str:
 </body></html>"""
 
 
-def thumbnail_html(lang: str, date_label: str, headline: str, severity: str | None) -> str:
+def thumbnail_html(lang: str, date_label: str, headline: str, severity: str | None, brand: str | None = None) -> str:
     L = LABELS[lang]
+    L = {**L, "brand": brand or L["brand"]}
     e = html.escape
     col = SEV_COLOR.get(severity or "High")
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>{CSS}

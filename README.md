@@ -53,6 +53,26 @@ YouTube Studio, then leave the cron on.
 - Free-tier LLM limits and model names change; update `llm.model` in `config/settings.yaml` if needed.
 - Quota: an upload with thumbnail and captions costs ~2,000 of 10,000 daily units (two videos = ~4,100).
 
+## Weekly Threat Actor Report (separate track)
+A second, independent pipeline that produces **one English video per week** on the behaviour of the most active
+threat actors. Workflow: `.github/workflows/weekly.yml` (Sundays 09:00 IST, video scheduled for 18:00 IST;
+**Run workflow** with `dry_run = true` to test). Code: `src/weekly_main.py`, `src/news/actor_gather.py`,
+`src/ai/actor_scripts.py`. Settings: the `weekly:` block in `config/settings.yaml`.
+
+- ChatGPT web search finds reporting from the last 7 days that names an actor (campaigns, changed tactics or
+  tooling, targeting shifts, ransomware group activity, law-enforcement action). Invented links are dropped.
+- Names and aliases stated by the sources are merged. Actors are ranked by the number of independent outlets that
+  reported on them; the top `max_actors` (default 5) go in the video.
+- Each linked article is opened. Per actor, four scenes are written (who they are, what they did this week, how they
+  operate, how to defend) from the article text only, then fact-checked against it by a second model. Attribution
+  and confidence wording must match the sources; unsupported claims reject the actor (fail closed).
+- Fewer than `min_actors` verified actors -> no video and a warning email. Same quality gate, Gmail reports and
+  private-until-reviewed behaviour as the daily digest. No podcast episode is published for the weekly video.
+- Dedupe memory is `state/weekly.json` (committed by the workflow). It is independent of `state/published.json`,
+  so the daily digest is unaffected. The weekly track does not use the Cloud Run state bucket.
+- There is no RSS fallback: if OpenAI search is unavailable the run fails with an email alert.
+- Local run: `python -m src.weekly_main --dry-run`.
+
 ## Running on Google Cloud (Cloud Run Job + Cloud Scheduler)
 Runs the same pipeline in a container. Dedupe state lives in a Cloud Storage bucket instead of git.
 Groq is still an external API and is used only when all Gemini models fail.

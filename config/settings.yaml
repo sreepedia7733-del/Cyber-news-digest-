@@ -70,3 +70,16 @@ youtube:
   titles:
     en: "Daily Cybersecurity Digest | {date} | {headline}"
   language_codes: {en: en}
+
+weekly:                            # weekly threat actor behaviour video (python -m src.weekly_main)
+  window_days: 7                   # looks back this many days from the run date
+  candidates: 24                   # articles ChatGPT is asked for (covering at least 6 actors)
+  max_actors: 5                    # actors in the video, ranked by number of independent outlets covering them
+  min_actors: 2                    # fewer verified actors than this -> no video, warning email
+  articles_per_actor: 3
+  min_article_chars: 800
+  publish_time_ist: "18:00"        # scheduled publish time (next occurrence, so Sunday evening for a Sunday run)
+  min_minutes: 3
+  max_minutes: 25
+  title: "Weekly Threat Actor Report | {range} | {headline}"
+  base_tags: [cybersecurity, infosec, "threat actors", "threat intelligence", ransomware, APT, "weekly cybersecurity"]

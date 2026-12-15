@@ -1,0 +1,115 @@
+name: Weekly Threat Actor Report
+
+on:
+  schedule:
+    - cron: "30 03 * * 0"      # Sunday 03:30 UTC = 09:00 IST; video is scheduled for 18:00 IST the same day
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build everything but do NOT upload"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write              # lets the job commit state/weekly.json
+
+concurrency:
+  group: weekly-threat-actors
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      PERPLEXITY_API_KEY: ${{ secrets.PERPLEXITY_API_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      GOOGLE_TTS_API_KEY: ${{ secrets.GOOGLE_TTS_API_KEY }}
+      NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+      YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+      YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+      YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+      MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
+      MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
+      MAIL_TO: ${{ secrets.MAIL_TO }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: System packages (ffmpeg + Latin fonts)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-ui-core fontconfig
+          fc-cache -f
+
+      - name: Python dependencies
+        run: |
+          pip install -r requirements.txt
+          playwright install --with-deps chromium
+
+      - name: Build and publish weekly video
+        run: |
+          ARGS=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          fi
+          python -m src.weekly_main $ARGS
+
+      - name: Upload artifacts (logs, scripts, MP4) - kept 7 days
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: weekly-${{ github.run_id }}
+          path: |
+            out/weekly-*/run.log
+            out/weekly-*/actors.json
+            out/weekly-*/*/script.json
+            out/weekly-*/*/metadata.json
+            out/weekly-*/*/*.srt
+            out/weekly-*/*/*.mp4
+            out/weekly-*/*/thumb.png
+          retention-days: 7
+
+      - name: Commit state (dedupe memory)
+        if: success()
+        run: |
+          git config user.name "digest-bot"
+          git config user.email "digest-bot@users.noreply.github.com"
+          git add state/weekly.json
+          if git diff --cached --quiet; then echo "No state change."; exit 0; fi
+          git commit -m "chore: update weekly state [skip ci]"
+          git pull --rebase origin "${{ github.ref_name }}"
+          git push
+
+      - name: Email on workflow failure
+        if: failure()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          secure: true
+          username: ${{ secrets.MAIL_USERNAME }}
+          password: ${{ secrets.MAIL_PASSWORD }}
+          subject: "ALERT: Weekly Threat Actor Report workflow failed - run ${{ github.run_number }}"
+          to: ${{ secrets.MAIL_TO || secrets.MAIL_USERNAME }}
+          from: "Cyber Digest <${{ secrets.MAIL_USERNAME }}>"
+          priority: high
+          body: |
+            The Weekly Threat Actor Report failed during its scheduled or manual GitHub Actions run.
+
+            Repository: ${{ github.repository }}
+            Workflow: ${{ github.workflow }}
+            Branch: ${{ github.ref_name }}
+            Run: ${{ github.run_number }}
+            Trigger: ${{ github.event_name }}
+
+            Review the logs and uploaded artifacts here:
+            ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
