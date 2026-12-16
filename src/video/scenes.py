@@ -11,6 +11,7 @@ ICONS = {
     "who_is_affected": '<circle cx="50" cy="50" r="38"/><circle cx="50" cy="50" r="24"/><circle cx="50" cy="50" r="8"/>',
     "why_it_matters": '<path d="M10 70 L35 45 L52 60 L90 20"/><path d="M70 20 H90 V40"/>',
     "what_to_do": '<rect x="18" y="10" width="64" height="80" rx="8"/><path d="M32 34 l8 8 l14 -14 M32 62 l8 8 l14 -14"/>',
+    "story_title": '<path d="M24 92 V10"/><path d="M24 14 H84 L70 36 L84 58 H24"/>',
     "intro": '<path d="M50 8 L88 22 V50 C88 74 70 90 50 96 C30 90 12 74 12 50 V22 Z"/><path d="M34 52 l12 12 l22 -24"/>',
     "outro": '<path d="M50 8 L88 22 V50 C88 74 70 90 50 96 C30 90 12 74 12 50 V22 Z"/><rect x="36" y="46" width="28" height="22" rx="4"/><path d="M42 46 v-8 a8 8 0 0 1 16 0 v8"/>',
 }
@@ -31,7 +32,7 @@ body{font-family:'Noto Sans',sans-serif;color:#e8f1ff;
  font-size:26px;letter-spacing:3px;color:#7fe7ff;animation:fade .6s both}
 .chip{padding:8px 22px;border-radius:999px;font-weight:700;font-size:24px;letter-spacing:2px;color:#07101f;
  animation:pop .6s .2s both}
-.headline{position:absolute;top:128px;left:80px;right:560px;font-size:34px;color:#9db4d8;animation:fade .7s .1s both}
+.headline{position:absolute;top:128px;left:80px;right:140px;font-size:34px;color:#9db4d8;animation:fade .7s .1s both}
 .title{position:absolute;top:200px;left:80px;right:560px;font-size:84px;font-weight:800;line-height:1.15;
  animation:slide .7s .2s both}
 .title span{background:linear-gradient(90deg,#00e5ff,#7c6bff);-webkit-background-clip:text;color:transparent}
@@ -43,6 +44,9 @@ li::before{content:"";position:absolute;left:0;top:16px;width:22px;height:22px;b
 li:nth-child(1){animation-delay:.7s}li:nth-child(2){animation-delay:1.1s}li:nth-child(3){animation-delay:1.5s}
 li:nth-child(4){animation-delay:1.8s}li:nth-child(5){animation-delay:1.9s}li:nth-child(6){animation-delay:2.0s}
 li:nth-child(7){animation-delay:2.1s}
+ul.compact{top:360px}
+ul.compact li{font-size:34px;line-height:1.3;margin-bottom:14px;padding-left:44px}
+ul.compact li::before{top:10px;width:18px;height:18px}
 .icon{position:absolute;right:120px;top:300px;width:380px;height:380px;animation:pop .9s .3s both}
 .icon svg{width:100%;height:100%;fill:none;stroke:#00e5ff;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;
  filter:drop-shadow(0 0 18px rgba(0,229,255,.7));animation:pulse 2.4s ease-in-out infinite}
@@ -65,11 +69,12 @@ def scene_html(scene: dict, lang: str, date_label: str) -> str:
     bullets = "".join(f"<li>{e(b)}</li>" for b in scene["bullets"])
     src = f'{e(L["source"])}: {e(scene["source"])}' if scene.get("source") else e(L["ai"])
     icon = ICONS.get(kind, ICONS["intro"])
+    ul_cls = ' class="compact"' if scene.get("compact") else ""
     return f"""<!doctype html><html><head><meta charset="utf-8"><style>{CSS}</style></head><body>
 <div class="grid"></div><div class="scan"></div>
 <div class="top"><div>{e(L["brand"])} · {e(date_label)}</div>{chip}</div>
 {headline}<div class="title"><span>{e(scene["title"])}</span></div>
-<ul>{bullets}</ul>
+<ul{ul_cls}>{bullets}</ul>
 <div class="icon"><svg viewBox="0 0 100 100">{icon}</svg></div>
 <div class="footer"><div>{src}</div><div>{e(L["ai"]) if scene.get("source") else ""}</div></div>
 </body></html>"""

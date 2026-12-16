@@ -10,6 +10,7 @@ Review failures are never fatal: an unreviewed story is passed on and still face
 """
 from ..utils import log
 from .llm import LLMUnavailable, generate_json
+from .priority import is_critical
 
 SYSTEM = ("You are a careful cybersecurity news editor. Judge ONLY from the text supplied. "
           "Never use outside knowledge to decide that something is true.")
@@ -44,6 +45,7 @@ PREVIOUSLY COVERED (last 30 days):
 Rules:
 - duplicates: stories in TODAY'S list that report the same event; keep the best one, drop the others.
 - already_covered: a TODAY'S story about an event already in PREVIOUSLY COVERED that adds nothing new.
+  Give the matching previous id as previous_id.
 - updates: a TODAY'S story about an event in PREVIOUSLY COVERED that has a concrete new development
   (patch released, new exploitation, confirmed impact, attribution, arrests, restoration). update_summary:
   at most 40 words, only what is new, using only that story's summary. Do not infer.
@@ -51,7 +53,7 @@ Rules:
 
 Return JSON:
 {{"duplicates": [{{"keep": "id", "drop": ["id"]}}],
-  "already_covered": ["id"],
+  "already_covered": [{{"id": "today id", "previous_id": "previous id"}}],
   "updates": [{{"id": "today id", "previous_id": "previous id", "update_summary": "..."}}]}}"""
 
 
@@ -93,7 +95,14 @@ def review_candidates(candidates: list[dict], previous: list[dict], cfg: dict, s
         s["review_summary"] = str(v.get("summary", ""))[:400]
         s["importance"] = imp
         rows[s["id"]] = {"importance": imp, "summary": s["review_summary"], "review_notes": str(v.get("reason", ""))}
-        if v.get("verified") is True:
+        # A KEV-listed / CVSS>=9 story is never rejected here: the article page may just have been blocked (403).
+        keep_anyway = v.get("verified") is not True and (s.get("kev") or float(s.get("cvss") or 0) >= 9.0)
+        if keep_anyway:
+            log.warning("REVIEW kept critical story despite reviewer doubt (%s): %s", str(v.get("reason", ""))[:100], s["title"][:70])
+            imp = max(imp, 8)
+            s["importance"] = imp
+            rows[s["id"]]["importance"] = imp
+        if v.get("verified") is True or keep_anyway:
             s["score"] = imp + (3 if s.get("kev") else 0)
             rows[s["id"]]["status"] = "verified"
             verified.append(s)
@@ -118,12 +127,26 @@ def review_candidates(candidates: list[dict], previous: list[dict], cfg: dict, s
             keep = d.get("keep")
             for x in d.get("drop", []) or []:
                 if x in by_id and keep in by_id and x != keep:
-                    drop.add(x)
-                    rows[x].update(status="duplicate", review_notes=f"duplicate of {keep}")
-        for x in c.get("already_covered", []) or []:
-            if x in by_id and x not in drop:
-                drop.add(x)
-                rows[x].update(status="already_covered", review_notes="already covered earlier, nothing new")
+                    gone, kept = (keep, x) if (is_critical(by_id[x]) and not is_critical(by_id[keep])) else (x, keep)
+                    drop.add(gone)       # never drop the critical copy in favour of a non-critical one
+                    rows[gone].update(status="duplicate", review_notes=f"duplicate of {kept}")
+        for item in c.get("already_covered", []) or []:
+            x = item.get("id") if isinstance(item, dict) else item       # older replies were plain id strings
+            p = item.get("previous_id") if isinstance(item, dict) else None
+            if x not in by_id or x in drop:
+                continue
+            s = by_id[x]
+            if is_critical(s):
+                # Top critical news is never dropped. It repeats an earlier story, so keep it and label it an update.
+                s["update_label"] = True
+                s["update_summary"] = s.get("review_summary", "")[:300]
+                if p in prev_by_id:
+                    s.update({"is_followup": True, "previous_story_id": p, "previous_title": prev_by_id[p]["title"]})
+                rows[x].update(status="update", update_of=p or "", update_summary=s["update_summary"])
+                log.info("REVIEW critical story repeats earlier news - kept as an UPDATE: %s", s["title"][:70])
+                continue
+            drop.add(x)
+            rows[x].update(status="already_covered", review_notes="already covered earlier, nothing new")
         for u in c.get("updates", []) or []:
             x, p = u.get("id"), u.get("previous_id")
             if x in by_id and p in prev_by_id and x not in drop and u.get("update_summary"):

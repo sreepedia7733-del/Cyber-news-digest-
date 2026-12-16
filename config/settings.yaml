@@ -15,7 +15,7 @@ news:
   gpt_search_models: [gpt-6.2-astra]   # a web-search capable model your OpenAI key can use
   gpt_candidates: 14          # stories ChatGPT is asked for
   max_age_days: 3
-  review_max: 16              # stories Gemini reviews per run
+  review_max: 10              # stories Gemini reviews per run (fewer calls = free-tier quota lasts the whole run)
 
 llm:
   model: gemini-3.6-flash          # check current free-tier model names in Google AI Studio
@@ -39,7 +39,7 @@ llm:
 voices:
   en:
     edge: en-IN-NeerjaNeural
-    rate: "+0%"
+    rate: "-6%"                  # slightly slower so beginners can follow
     google: {lang: en-IN, name: en-IN-Wavenet-A}
 
 video:

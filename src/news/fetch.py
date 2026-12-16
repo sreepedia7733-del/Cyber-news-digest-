@@ -114,14 +114,39 @@ def fetch_article(item: dict) -> tuple[str, dict]:
         return "", {}
 
 
-def load_kev() -> set[str]:
+KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+
+
+def load_kev_catalog() -> dict[str, dict]:
+    """CISA KEV catalog as {CVE-ID: entry}. Empty dict if it cannot be loaded."""
     try:
-        r = requests.get("https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
-                         headers=UA, timeout=40)
-        return {v["cveID"].upper() for v in r.json().get("vulnerabilities", [])}
+        r = requests.get(KEV_URL, headers=UA_ARTICLE, timeout=40)
+        r.raise_for_status()
+        return {v["cveID"].upper(): v for v in r.json().get("vulnerabilities", [])}
     except Exception as ex:
         log.warning("KEV load failed: %s", ex)
-        return set()
+        return {}
+
+
+def load_kev() -> set[str]:
+    return set(load_kev_catalog())
+
+
+def kev_note(cves, catalog: dict[str, dict]) -> str:
+    """Trusted facts from the CISA KEV catalog for the given CVEs (empty string if none are listed).
+
+    cisa.gov article pages often answer 403 to the runner, so the fact-checker would otherwise never see
+    that a flaw is actively exploited. These lines come from the catalog itself, not from a model.
+    """
+    lines = []
+    for cve in cves:
+        e = catalog.get(str(cve).upper())
+        if e:
+            lines.append(f"{e['cveID']}: listed in the CISA Known Exploited Vulnerabilities catalog "
+                         f"(added {e.get('dateAdded', 'n/a')}), i.e. known to be exploited in the wild. "
+                         f"Vendor/product: {e.get('vendorProject', 'n/a')} {e.get('product', '')}. "
+                         f"{e.get('shortDescription', '')} Required action: {e.get('requiredAction', 'n/a')}")
+    return "\n".join(lines)
 
 
 def nvd_cvss(cve: str) -> tuple[bool, float | None]:
@@ -177,7 +202,8 @@ def get_top_stories(cfg: dict, state: dict, now: datetime | None = None,
     log.info("%d items -> %d unique stories after de-duplication", len(items), len(clusters))
     clusters.sort(key=prelim_score, reverse=True)
 
-    kev = load_kev()
+    kev_cat = load_kev_catalog()
+    kev = set(kev_cat)
     cutoff_date = (datetime.now(timezone.utc) - timedelta(hours=window + 24)).date()
     stories = []
     for c in clusters[: ncfg["candidates"]]:
@@ -213,7 +239,7 @@ def get_top_stories(cfg: dict, state: dict, now: datetime | None = None,
                         for i in c["items"][:4]],
             "cves": verified, "cvss": cvss, "epss": max(epss.values(), default=None), "kev": is_kev,
             "score": round(score, 1), "text": text[: ncfg["max_article_chars"]],
-            "all_urls": sorted(c["urls"]),
+            "all_urls": sorted(c["urls"]), "kev_notes": kev_note(verified, kev_cat),
         })
     stories.sort(key=lambda s: s["score"], reverse=True)
     for s in stories:

@@ -9,6 +9,7 @@ from . import notify
 from .ai import scripts
 from .ai.scripts import StoryRejected
 from .ai import llm
+from .ai.priority import is_critical
 from .audio import tts
 from .news.fetch import get_followup_candidates, get_top_stories
 from .news.gpt_gather import gather_with_chatgpt
@@ -55,7 +56,7 @@ def build_language(lang, stories, d, out_dir: Path, cfg, args, state_urls):
         vid_min = media_duration(mp4) / 60
         if not q["min_minutes"] <= vid_min <= q["max_minutes"]:
             problems.append(f"duration {vid_min:.1f} min outside {q['min_minutes']}-{q['max_minutes']} min")
-    # first scene of each story = offsets of scenes whose story_idx changes
+    # first scene of each story (its title card) = offsets of scenes whose story_idx changes
     story_offsets, seen = [], set()
     for sc, off in zip(scenes, offsets):
         if sc["story_idx"] is not None and sc["story_idx"] not in seen:
@@ -63,7 +64,7 @@ def build_language(lang, stories, d, out_dir: Path, cfg, args, state_urls):
             story_offsets.append(off)
 
     title = metadata.build_title(cfg, lang, d, top[lang]["headline"])
-    desc = metadata.build_description(lang, stories, story_offsets, d)
+    desc = metadata.build_description(lang, stories, story_offsets, d, outro_offset=offsets[-1])
     tags = metadata.build_tags(cfg, stories)
     (wd / "metadata.json").write_text(json.dumps({"title": title, "description": desc, "tags": tags, "problems": problems},
                                                  ensure_ascii=False, indent=1), encoding="utf-8")
@@ -103,6 +104,8 @@ def main() -> int:
     state = load_state()
 
     try:
+        if not (args.dry_run or args.skip_upload):
+            upload.verify_credentials()      # fail in seconds, not after the LLM quota and the render are spent
         # First look for developments to stories published during the previous 30 days.
         followup_candidates = get_followup_candidates(cfg, state)
         followups, followup_urls = [], set()
@@ -179,28 +182,36 @@ def main() -> int:
         candidates = review.review_candidates(candidates, previous, cfg, sheet, today)
         # ---- Stage 3 (below): Gemini summarises the reviewed stories into the day's script
         stories = list(followups)
+        max_stories = cfg["news"]["max_stories"]
+        llm_down = False
         for s in candidates:
-            if len(stories) >= cfg["news"]["max_stories"]:
+            critical = is_critical(s)
+            # top critical stories may exceed the normal cap by two slots, they are never left out
+            if len(stories) >= max_stories + (2 if critical else 0):
+                if critical:
+                    continue
                 break
+            if llm_down and not critical:
+                continue                      # no provider left; critical stories still get the model-free safe script
             try:
                 s["en"] = scripts.build_story_en(s)
                 stories.append(s)
-                log.info("ACCEPTED: %s", s["title"][:80])
+                log.info("ACCEPTED%s: %s", " (critical)" if critical else "", s["title"][:80])
             except StoryRejected as ex:
                 issue = f"New-story validation rejected '{s['title'][:80]}': {ex}"
                 validation_issues.append(issue)
                 log.warning("%s", issue)
             except llm.LLMUnavailable as ex:
-                # Every provider is down/cooling: further stories would fail the same way. Stop and
-                # keep what was already accepted instead of crashing the whole run.
-                issue = f"LLM unavailable, stopped after {len(stories)} stories: {str(ex)[:300]}"
+                # Every provider is down/cooling. Keep what was accepted; only critical stories continue (safe script).
+                llm_down = True
+                issue = f"LLM unavailable after {len(stories)} stories: {str(ex)[:300]}"
                 validation_issues.append(issue)
                 log.error("%s", issue)
-                break
             except Exception as ex:   # one bad story must not sink the run
                 issue = f"Story failed '{s['title'][:80]}': {type(ex).__name__}: {str(ex)[:200]}"
                 validation_issues.append(issue)
                 log.exception("%s", issue)
+        stories.sort(key=lambda x: not is_critical(x))      # critical first (stable): story 1 is the most important
         if len(stories) < cfg["news"]["min_stories"]:
             message = (f"VALIDATION ALERT: Cyber Digest {d}: only {len(stories)} verified stories "
                        f"(minimum {cfg['news']['min_stories']}). No video produced.")

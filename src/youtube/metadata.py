@@ -1,6 +1,6 @@
 import re
 
-from ..ai.scripts import date_label
+from ..ai.scripts import agenda_items, date_label
 
 
 def _ts(sec: float) -> str:
@@ -30,14 +30,21 @@ def build_tags(cfg: dict, stories: list[dict]) -> list[str]:
     return out
 
 
-def build_description(lang: str, stories: list[dict], story_offsets: list[float], d) -> str:
-    head = "Today's top cybersecurity stories - " + short_date("en", d)
-    out = [head, "", "00:00 Intro"]
-    for story, offset in zip(stories, story_offsets):
-        out.append(f"{_ts(offset)} {story['en']['headline']}")
+def build_description(lang: str, stories: list[dict], story_offsets: list[float], d, outro_offset: float | None = None) -> str:
+    items = agenda_items(stories)
+    out = ["Today's top cybersecurity stories - " + short_date("en", d), "", "THINGS WE ARE COVERING TODAY"]
+    out += items
+    # YouTube chapters: first at 00:00, each story starts at its title card
+    out += ["", "CHAPTERS", "00:00 Intro - things we are covering today"]
+    for item, offset in zip(items, story_offsets):
+        out.append(f"{_ts(offset)} {item}")
+    if outro_offset is not None:
+        out.append(f"{_ts(outro_offset)} Today's recap")
     out += ["", "SOURCES"]
-    for story in stories:
-        out.append(f"• {story['en']['headline']}")
+    for item, story in zip(items, stories):
+        out.append(f"• {item}")
+        if story.get("cves"):
+            out.append("   " + ", ".join(story["cves"][:4]))
         for source in story["sources"]:
             out.append(f"   {source['name']} ({source['published_label']}): {source['url']}")
     out += ["", "Script prepared with AI assistance and narrated with a synthetic voice. Always verify details "

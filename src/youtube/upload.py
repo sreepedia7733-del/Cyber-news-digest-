@@ -18,6 +18,18 @@ def _service():
     return build("youtube", "v3", credentials=creds, cache_discovery=False)
 
 
+def verify_credentials() -> None:
+    """Fail fast, before any gathering/LLM/render work, if the YouTube refresh token no longer works."""
+    from google.auth.exceptions import RefreshError
+    try:
+        _service()
+    except RefreshError as ex:
+        raise RuntimeError(
+            "YouTube authorisation failed (%s). The refresh token was rejected: set the Google Cloud OAuth consent "
+            "screen to 'In production' (in 'Testing' tokens expire after 7 days), run src/youtube/auth_local.py again "
+            "and update the YT_REFRESH_TOKEN secret." % str(ex)[:150]) from ex
+
+
 def next_publish_time(hhmm: str, min_lead_minutes: int = 20) -> datetime:
     """Next occurrence of HH:MM IST that is at least `min_lead_minutes` in the future (returned in UTC)."""
     h, m = map(int, hhmm.split(":"))

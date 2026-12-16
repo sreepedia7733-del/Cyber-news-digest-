@@ -19,6 +19,7 @@ from urllib.parse import urlsplit, urlunsplit
 import requests
 
 from ..utils import env, log
+from .fetch import kev_note, load_kev_catalog
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/124.0 Safari/537.36")
@@ -151,14 +152,9 @@ def _article_text(url: str) -> str:
     return text.strip()
 
 
-def _kev_set() -> set[str]:
-    try:
-        r = requests.get(KEV_URL, headers={"User-Agent": UA}, timeout=30)
-        r.raise_for_status()
-        return {v["cveID"].upper() for v in r.json().get("vulnerabilities", [])}
-    except Exception as ex:
-        log.warning("Could not load CISA KEV list (%s); KEV flag left False", ex)
-        return set()
+def _kev_set() -> dict[str, dict]:
+    """CISA KEV catalog as {CVE: entry}; empty if it cannot be loaded (KEV flag then stays False)."""
+    return load_kev_catalog()
 
 
 def _label(published: str) -> str:
@@ -224,6 +220,7 @@ def gather_with_chatgpt(cfg: dict, state: dict, exclude_urls=()) -> list[dict]:
             "sources": [{"name": source, "url": url, "published_label": label}],
             "cves": cves, "cvss": None, "epss": None,
             "kev": bool(kev and any(c in kev for c in cves)),
+            "kev_notes": kev_note(cves, kev) if kev else "",
             "score": 100 - len(stories), "text": body, "all_urls": [url],
         })
         if len(stories) >= pool:
